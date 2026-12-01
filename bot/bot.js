@@ -368,7 +368,7 @@ async function startWA() {
         waState = "loggedout"; log("wa", "הבוט נותק מהוואטסאפ. צריך לסרוק QR מחדש.");
         fs.rmSync(AUTH_DIR, { recursive: true, force: true }); pairAsked = false; pairCode = null; setTimeout(startWA, 2000);
       } else {
-        waState = "reconnecting"; pairAsked = false; if (wasOpenOnce) droppedAt = droppedAt || Date.now();
+        waState = "reconnecting"; pairAsked = false; log("wa", "החיבור נסגר, קוד " + code + (u.lastDisconnect && u.lastDisconnect.error ? " · " + String(u.lastDisconnect.error.message || "").slice(0, 80) : "") + " · מתחבר שוב…"); if (wasOpenOnce) droppedAt = droppedAt || Date.now();
         if (sock && sock.authState && !sock.authState.creds.registered) fs.rmSync(AUTH_DIR, { recursive: true, force: true });
         setTimeout(startWA, 3000);
       }
