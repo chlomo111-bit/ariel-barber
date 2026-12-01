@@ -16,7 +16,7 @@ const { webcrypto: wc, createHash, randomInt } = require("node:crypto");
 const zlib = require("node:zlib");
 const baileys = require("baileys");
 const makeWASocket = baileys.default;
-const { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, Browsers, makeCacheableSignalKeyStore } = baileys;
+const { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, fetchLatestWaWebVersion, Browsers, makeCacheableSignalKeyStore } = baileys;
 const pino = require("pino");
 const qrTerm = require("qrcode-terminal");
 
@@ -335,7 +335,10 @@ let sock = null, waState = "starting", lastQr = null, me = null, pairCode = null
 const repliedAt = new Map();
 async function startWA() {
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
-  let version; try { version = (await fetchLatestBaileysVersion()).version; } catch (_) {}
+  /* the real current WhatsApp Web version first (an outdated one makes WhatsApp refuse the connection: code 405) */
+  let version; try { const w = fetchLatestWaWebVersion ? await fetchLatestWaWebVersion({ timeout: 10000 }) : null; if (w && w.isLatest) version = w.version; } catch (_) {}
+  if (!version) { try { version = (await fetchLatestBaileysVersion()).version; } catch (_) {} }
+  if (version) log("wa", "גרסת וואטסאפ: " + version.join("."));
   const silent = pino({ level: "silent" });
   sock = makeWASocket({
     auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, silent) },
