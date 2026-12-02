@@ -1311,7 +1311,33 @@ function loadCfg(){
     .then(function(r){if(!r.ok)throw 0;return r.json()})
     .catch(function(){return fetch("config.json?v="+Date.now(),{cache:"no-store"}).then(function(r){return r.ok?r.json():null})});
 }
-loadCfg().then(function(c){applyConfig(c);checkBot();calFromUrl()}).catch(function(){});
+loadCfg().then(function(c){applyConfig(c);checkBot();calFromUrl();rsvpFromUrl()}).catch(function(){});
+/* "מגיעים / צריך לשנות" links from the evening reminder: ?r=token&a=yes|change */
+function rsvpFromUrl(){
+  var q=new URLSearchParams(location.search),tok=q.get("r"),act=q.get("a");if(!tok||!/^[\w-]{8,20}$/.test(tok)||(act!=="yes"&&act!=="change"))return;
+  try{history.replaceState(null,"",location.pathname)}catch(_){}
+  var o=document.createElement("div");o.className="calov";o.setAttribute("role","dialog");o.setAttribute("aria-label","אישור הגעה");document.body.appendChild(o);
+  function when(j){if(j.tomorrow)return "מחר · <b>"+esc(j.time)+"</b>";var d=new Date(j.date+"T12:00:00");return esc(d.toLocaleDateString("he-IL",{weekday:"long",day:"numeric",month:"long"}))+" · <b>"+esc(j.time)+"</b>"}
+  function box(title,sub,btns){o.innerHTML='<div class="calbox"><img src="icon-192.png" alt="" width="64" height="64"><h2>'+title+'</h2>'+(sub||"")+(btns||"")+'<button class="textlink" type="button" id="rsX">סגירה</button></div>';$("rsX").addEventListener("click",function(){o.remove()})}
+  function toBook(){o.remove();$("startBtn").click()}
+  function fail(){box("לא הצלחנו להתחבר",'<p class="calsub">נסו שוב בעוד רגע, או כתבו ל'+esc(cfg.biz.name)+' בוואטסאפ.</p>','<a class="cta" href="https://wa.me/972'+esc(String(cfg.wa||"").replace(/^0/,""))+'" target="_blank" rel="noopener">וואטסאפ ל'+esc(cfg.biz.name)+'</a>')}
+  box("רגע...",'<p class="calsub">בודקים את התור שלך</p>');
+  if(!cfg.botUrl)return fail();
+  botCall("/api/r",{tok:tok,a:act==="yes"?"yes":"info"}).then(function(j){
+    if(j._status===404)return box("הקישור כבר לא בתוקף",'<p class="calsub">אפשר לראות את התורים שלך ב"התורים שלי".</p>');
+    if(j.gone){box("התור הזה כבר לא ביומן",'<p class="calsub">מתי שתרצו, אפשר לקבוע תור חדש.</p>','<button class="cta" type="button" id="rsNew">קביעת תור</button>');$("rsNew").addEventListener("click",toBook);return}
+    if(!j.ok)return fail();
+    if(act==="yes")return box("ההגעה אושרה ✅",'<p class="calwhen">'+when(j)+'</p><p class="calsub">תודה'+(j.name?" "+esc(j.name):"")+'! נתראה ✂️</p>');
+    box("רוצים לשנות את התור?",'<p class="calwhen">'+when(j)+'</p><p class="calsub">נבטל את התור הזה ותבחרו יום ושעה חדשים.</p>','<button class="cta" type="button" id="rsCh">ביטול התור ובחירת תאריך חדש</button>');
+    $("rsCh").addEventListener("click",function(){var b=this;b.disabled=true;b.textContent="מבטלים...";
+      botCall("/api/r",{tok:tok,a:"cancel"}).then(function(k){
+        if(k.test){box("זה רק ניסיון 🙂",'<p class="calsub">בפועל התור היה מתבטל עכשיו, ואתם עוברים לבחירת תאריך חדש.</p>','<button class="cta" type="button" id="rsNew">לבחירת תאריך</button>');$("rsNew").addEventListener("click",toBook);return}
+        if(k.late)return box("קצת מאוחר לביטול כאן",'<p class="calsub">התור מתחיל בקרוב. כתבו ל'+esc(cfg.biz.name)+' בוואטסאפ ונסדר.</p>');
+        if(!k.ok)return fail();
+        toBook();
+      }).catch(fail)});
+  }).catch(fail);
+}
 /* short link from the WhatsApp confirmation: ?cal=YYYYMMDDHHMM-dur[-svc] -> add to the phone's own calendar */
 function calFromUrl(){
   var q=new URLSearchParams(location.search).get("cal"),m=q&&/^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)-(\d{1,3})(?:-([\w-]{1,20}))?$/.exec(q);if(!m)return;
@@ -1560,7 +1586,7 @@ function renderTab(){
     var up=appts.filter(function(a){return a.date>=today}).sort(function(a,c){return (a.date+a.time)<(c.date+c.time)?-1:1});
     if(db&&!up.length)h+='<p class="who">אין תורים קרובים. תור שתוסיף כאן יחסום את השעה אצל הלקוחות אחרי פרסום.</p>';
     up.forEach(function(a){
-      h+='<div class="row"><div class="grow"><div class="when">'+esc(dateShort(a.date))+' · '+esc(a.time)+'–'+fromMin(toMin(a.time)+(+a.dur||0))+' <span class="badge'+(a.kind==="block"?" block":"")+'">'+(a.kind==="block"?"חסימה":"תור")+'</span></div>'+
+      h+='<div class="row"><div class="grow"><div class="when">'+esc(dateShort(a.date))+' · '+esc(a.time)+'–'+fromMin(toMin(a.time)+(+a.dur||0))+' <span class="badge'+(a.kind==="block"?" block":"")+'">'+(a.kind==="block"?"חסימה":"תור")+'</span>'+(a.confirmed?' <span class="badge" title="הלקוח אישר הגעה">✅ אישר</span>':'')+'</div>'+
         '<div class="who">'+esc(a.name||"")+(a.phone?' · <span dir="ltr">'+esc(a.phone)+'</span>':'')+(a.note?' · '+esc(a.note):'')+'</div></div>'+
         '<button class="btn danger" type="button" data-del="'+esc(a._id)+'">'+(armed===a._id?"בטוח?":(a.kind==="block"?"מחיקה":"ביטול"))+'</button></div>';
     });

@@ -164,7 +164,7 @@ const DEFAULT_BOT = {
   reminderMin: 60,
   eveRemind: true,
   eveRemindHour: 20,
-  eveReminder: "היי {name} 👋 רק להזכיר, מחר נתראה ✂️\n🗓 {date} בשעה {time}\n📍 {area}\n\nלא מסתדר? השיבו *ביטול* ונפנה את התור.",
+  eveReminder: "היי {name} 👋 רק להזכיר, מחר נתראה ✂️\n🗓 {date} בשעה {time}\n📍 {area}",
   confirmManual: true,
   notifyAdmin: true,
   sendConfirm: true,
@@ -278,24 +278,17 @@ async function pollVote(id, pollUpdates) {
   if (pick === POLL_YES) await waSend(p.jid, { text: "מעולה, נתראה! ✂️" });
   else await waSend(p.jid, { text: p.test ? "זה רק ניסיון 🙂 בפועל התור היה מתבטל עכשיו, והיית מקבל קישור לקביעת תור חדש:\n" + siteUrl() : "התור בוטל. לקביעת תור חדש: " + siteUrl() });
 }
-/* ---------- reminder with two links to tap (test phase: sent only by Claude's command box) ---------- */
+/* ---------- "מגיעים / צריך לשנות" links: they open the salon's own site (?r=token&a=yes|change), the site asks the bot ---------- */
 const LINK_FILE = path.join(__dirname, "links.json"), LINKS = new Map();
 try { for (const [k, v] of JSON.parse(fs.readFileSync(LINK_FILE, "utf8"))) LINKS.set(k, v); } catch (_) {}
-const saveLinks = () => { try { fs.writeFileSync(LINK_FILE, JSON.stringify([...LINKS].slice(-500))); } catch (_) {} };
-async function sendLinks(phone, meta) {
-  if (!tunnelUrl) throw new Error("no public address yet");
-  const tok = require("node:crypto").randomBytes(9).toString("base64url"), jid = "972" + pLocal(phone).replace(/^0/, "") + "@s.whatsapp.net";
-  LINKS.set(tok, Object.assign({ phone: pLocal(phone), jid, t: Date.now() }, meta || {})); saveLinks();
-  const base = tunnelUrl.replace(/\/$/, "") + "/r/" + tok, biz = (CFG.biz && CFG.biz.name) || "המספרה";
-  return waSend(jid, { text: "תזכורת מ" + biz + " ✂️\n📅 יש לך תור מחר ב-18:30\n\n✅ מגיעים? לאישור:\n" + base + "/yes\n\n🔄 צריך לשנות? לבחירת תאריך אחר:\n" + base + "/change" });
+const saveLinks = () => { try { for (const [k, v] of LINKS) if (Date.now() - v.t > 7 * 864e5) LINKS.delete(k); fs.writeFileSync(LINK_FILE, JSON.stringify([...LINKS])); } catch (_) {} };
+function rsvpLinks(meta) {
+  const tok = require("node:crypto").randomBytes(9).toString("base64url");
+  LINKS.set(tok, Object.assign({ t: Date.now() }, meta)); saveLinks();
+  const b = siteUrl().replace(/[?#].*$/, ""), q = (b.endsWith("/") ? b : b + "/") + "?r=" + tok + "&a=";
+  return { ok: q + "yes", change: q + "change" };
 }
-function linkPage(res, title, text, btn) {
-  res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
-  res.end('<!doctype html><html lang="he" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' + title + '</title>'
-    + '<body style="margin:0;min-height:100vh;display:grid;place-items:center;background:#0c0a07;color:#f6efe2;font:18px/1.6 system-ui,Arial,sans-serif;text-align:center">'
-    + '<div style="padding:32px 20px;max-width:420px"><div style="font-size:56px">' + (title.startsWith("✅") ? "✅" : "📅") + '</div><h1 style="font-size:26px;margin:8px 0">' + title.replace(/^✅ /, "") + '</h1><p style="color:#ab9f88">' + text + '</p>'
-    + (btn ? '<a href="' + btn + '" style="display:inline-block;margin-top:14px;padding:14px 26px;border-radius:999px;background:#d0a858;color:#1a1309;font-weight:800;text-decoration:none">לבחירת תאריך אחר</a>' : '') + '</div></body></html>');
-}
+const RSVP_BLOCK = "\n\n✅ מגיעים? לאישור:\n{ok}\n\n🔄 צריך לשנות? לבחירת תאריך אחר:\n{change}";
 async function waSend(jid, content) { const r = remember(await sock.sendMessage(jid, content)); if (r && r.key && content && content.text) chatAdd(jid, "", { id: r.key.id, me: 1, text: content.text, st: 1 }); return r; }
 /* ---------- live chat for the admin: conversations of the bot number, kept on this Mac only (never pushed to GitHub) ---------- */
 const CHAT_FILE = path.join(__dirname, "chats.json");
@@ -449,6 +442,24 @@ async function startWA() {
       } catch (e) { log("error", "תשובה אוטומטית נכשלה: " + e.message); }
     }
   });
+}
+/* at 09:00, tell the admins who got the evening reminder and has not confirmed for today (nothing is cancelled automatically) */
+let unconfBusy = false;
+async function unconfirmedTick() {
+  if (unconfBusy || waState !== "open") return;
+  const nowD = new Date(), h = nowD.getHours(); if (h < 9 || h >= 20) return;
+  unconfBusy = true;
+  try {
+    const docs = await readStore(), today = ymd(nowD), now = Date.now();
+    const list = Object.entries(docs).filter(([, a]) => live(a) && a.kind === "appt" && a.date === today && a.eveReminded && !a.confirmed && !a.unconfAlerted && a.time
+      && parseYmd(a.date).getTime() + toMin(a.time) * 60e3 > now).sort((x, y) => x[1].time.localeCompare(y[1].time));
+    if (!list.length) return;
+    const msg = "⏳ עוד לא אישרו הגעה להיום:\n" + list.map(([, a]) => "• " + a.time + " · " + (a.name || "לקוח") + " · " + pLocal(a.phone)).join("\n") + "\n\nהתורים לא בוטלו. אפשר להתקשר אליהם או לפנות את התור בניהול.";
+    for (const ph of adminPhones()) await sendWA(ph, msg).catch(e => log("error", "התראת אישורים נכשלה: " + e.message));
+    await changeStore(d => { list.forEach(([id]) => { if (d[id]) d[id].unconfAlerted = true; }); return d; }, "unconfirmed alert sent");
+    log("reminder", "התראה למנהלים: " + list.length + " לא אישרו הגעה");
+  } catch (e) { log("error", "התראת אישורים: " + e.message); }
+  finally { unconfBusy = false; }
 }
 /* ask for a review N minutes after the appointment ends (once, only if he has not reviewed yet) */
 let rvAskBusy = false;
@@ -749,16 +760,36 @@ const server = http.createServer(async (req, res) => {
 
     if (p === "/health") return send(res, 200, { ok: true, wa: waState });
 
-    const lm = /^\/r\/([\w-]{8,20})\/(yes|change)$/.exec(p);
-    if (lm && req.method === "GET") {
-      const L = LINKS.get(lm[1]);
-      if (!L) return linkPage(res, "הקישור לא בתוקף", "אפשר לכתוב לנו בוואטסאפ ונסדר הכל.");
-      if (lm[2] === "yes") {
-        if (L.answer !== "yes") { L.answer = "yes"; L.at = Date.now(); saveLinks(); log("booking", "קישור" + (L.test ? " (ניסיון)" : "") + ": " + L.phone + " אישר הגעה"); waSend(L.jid, { text: "מעולה, נתראה! ✂️" }).catch(() => {}); }
-        return linkPage(res, "✅ ההגעה אושרה", "תודה! נתראה מחר.");
+    /* the client tapped "מגיעים" or "צריך לשנות" in the evening reminder (the link opens the salon's site, which calls here) */
+    if (p === "/api/r" && req.method === "POST") {
+      const b = await body(req), L = LINKS.get(String(b.tok || "")), act = String(b.a || "");
+      if (!L) return send(res, 404, { error: "expired" });
+      if (L.test) {
+        if (act === "yes" && !L.answer) { L.answer = "yes"; saveLinks(); sendWA(L.phone, "מעולה, נתראה! ✂️").catch(() => {}); log("booking", "קישור (ניסיון): " + L.phone + " אישר הגעה"); }
+        return send(res, 200, { ok: true, test: true, time: "18:30", tomorrow: true });
       }
-      if (L.answer !== "change") { L.answer = "change"; L.at = Date.now(); saveLinks(); log("booking", "קישור" + (L.test ? " (ניסיון)" : "") + ": " + L.phone + " ביקש לשנות תאריך"); }
-      return linkPage(res, "שינוי תאריך", L.test ? "זה רק ניסיון 🙂 בפועל התור הישן היה משתחרר ברגע שתבחרו תאריך חדש." : "בחרו תאריך ושעה חדשים, והתור הישן ישתחרר.", siteUrl());
+      CFG = await readConfig();
+      const st = botSet(), now = Date.now(); let a = null, late = false, did = false;
+      await changeStore(d => {
+        const x = d[L.id]; if (!x || !live(x) || x.kind !== "appt") return null;
+        a = x; const start = parseYmd(x.date).getTime() + toMin(x.time) * 60e3;
+        if (act === "yes" && !x.confirmed) { d[L.id] = Object.assign({}, x, { confirmed: true, confirmedAt: now }); did = true; return d; }
+        if (act === "cancel") {
+          if (start - now < (+st.cancelMinBefore || 60) * 60e3) { late = true; return null; }
+          d[L.id] = Object.assign({}, x, { status: "cancelled", cancelledAt: now, cancelledBy: "client", cancelNotified: true }); did = true; return d;
+        }
+        return null;
+      }, "client answered the reminder");
+      if (!a) return send(res, 200, { ok: false, gone: true });
+      const out = { ok: true, date: a.date, time: a.time, name: String(a.name || "").split(" ")[0], late };
+      if (did && act === "yes") { sendWA(L.phone, "מעולה, נתראה! ✂️").catch(() => {}); log("booking", (a.name || L.phone) + " אישר הגעה (" + a.date + " " + a.time + ")"); }
+      if (did && act === "cancel") {
+        out.cancelled = true;
+        sendWA(L.phone, fill(st.cancelOk, vars(a))).catch(() => {});
+        for (const ph of adminPhones()) sendWA(ph, fill(st.adminCancel, vars(a, { by: " על ידי הלקוח (לשינוי תאריך)" }))).catch(() => {});
+        log("cancel", "הלקוח " + (a.name || L.phone) + " ביטל כדי לשנות תאריך: " + a.date + " " + a.time);
+      }
+      return send(res, 200, out);
     }
 
     /* the Centre des bots announces a stop/restart before doing it: same protection as /local/test */
@@ -972,7 +1003,11 @@ async function journeyTick() {
       catch (e) { log("error", "אישור נכשל ל-" + pLocal(a.phone) + ": " + e.message); if (e.code === "nowa") doneC.push(id); }
     }
     for (const [id, a] of eve) {
-      try { await sendWA(a.phone, fill(st.eveReminder, vars(a))); log("reminder", "תזכורת ערב נשלחה ל-" + (a.name || a.phone)); doneE.push(id); }
+      try {
+        const L = rsvpLinks({ id, phone: pLocal(a.phone) }), txt = String(st.eveReminder).replace(/\n*[^\n]*השיבו \*ביטול\*[^\n]*/, "");
+        await sendWA(a.phone, fill(txt.includes("{ok}") ? txt : txt + RSVP_BLOCK, vars(a, L)));
+        log("reminder", "תזכורת ערב (עם אישור הגעה) נשלחה ל-" + (a.name || a.phone)); doneE.push(id);
+      }
       catch (e) { log("error", "תזכורת ערב נכשלה ל-" + pLocal(a.phone) + ": " + e.message); if (e.code === "nowa") doneE.push(id); }
     }
     if (doneC.length || doneE.length || doneA.length) await changeStore(d => { doneC.forEach(id => { if (d[id]) d[id].confirmSent = true; }); doneE.forEach(id => { if (d[id]) d[id].eveReminded = true; }); doneA.forEach(id => { if (d[id]) d[id].adminNotified = true; }); return d; }, "journey messages sent");
@@ -1145,8 +1180,9 @@ async function cmdTick() {
           Object.values(d).forEach(a => { if (!a || a.kind !== "client") return; if (a.marketingOk) { ok++; if (a.marketingVia === "site") okSite++; else if (a.marketingVia === "whatsapp") okWa++; } if (a.optOut) out++; if (a.winbackAt) wb++; if (a.consentAskedAt) asked++; });
           res.push({ op: "stats", ok: true, clients: ph.size, consent: ok, viaSite: okSite, viaWhatsapp: okWa, consentAsked: asked, optOut: out, winbackSent: wb });
         } else if (c.op === "linktest") {
-          const ph = pLocal(String(c.phone || "0536670760"));
-          sendLinks(ph, { test: true }).then(() => log("booking", "תזכורת עם קישורים (ניסיון) נשלחה ל-" + ph)).catch(e => log("error", "תזכורת קישורים נכשלה: " + e.message));
+          const ph = pLocal(String(c.phone || "0536670760")), L = rsvpLinks({ test: true, phone: ph });
+          sendWA(ph, "תזכורת מ" + ((CFG.biz && CFG.biz.name) || "המספרה") + " ✂️\n📅 יש לך תור מחר ב-18:30" + fill(RSVP_BLOCK, L))
+            .then(() => log("booking", "תזכורת עם קישורים (ניסיון) נשלחה ל-" + ph)).catch(e => log("error", "תזכורת קישורים נכשלה: " + e.message));
           res.push({ op: "linktest", phone: ph, ok: true });
         } else if (c.op === "polltest") {
           const ph = pLocal(String(c.phone || "0536670760"));
@@ -1223,6 +1259,7 @@ for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, async () => { try { awa
   cmdInit().then(() => { setTimeout(cmdTick, 15e3); setInterval(cmdTick, 60e3); });
   setInterval(openRemindTick, 60e3);
   setInterval(reviewAskTick, 2 * 60e3);
+  setInterval(unconfirmedTick, 5 * 60e3);
   setInterval(inboxTick, 45e3); setTimeout(inboxTick, 5000); setTimeout(() => gcalTick(true), 8000);
   setInterval(() => { for (const [k, v] of OTP) if (v.exp < Date.now()) OTP.delete(k); }, 10 * 60e3);
 })();
