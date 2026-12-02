@@ -258,6 +258,26 @@ function remember(r) {
   }
   return r;
 }
+/* ---------- WhatsApp poll "מגיעים / צריך לבטל" (test phase: sent only by Claude's command box) ---------- */
+const POLL_FILE = path.join(__dirname, "polls.json"), POLLS = new Map();
+try { for (const [k, v] of JSON.parse(fs.readFileSync(POLL_FILE, "utf8"))) POLLS.set(k, v); } catch (_) {}
+const savePolls = () => { try { fs.writeFileSync(POLL_FILE, JSON.stringify([...POLLS].slice(-500))); } catch (_) {} };
+const POLL_YES = "מגיעים ✅", POLL_NO = "צריך לבטל ❌";
+async function sendPoll(phone, text, meta) {
+  const jid = "972" + pLocal(phone).replace(/^0/, "") + "@s.whatsapp.net";
+  const r = remember(await sock.sendMessage(jid, { poll: { name: text, values: [POLL_YES, POLL_NO], selectableCount: 1 } }));
+  if (r && r.key && r.key.id) { POLLS.set(r.key.id, Object.assign({ phone: pLocal(phone), jid, t: Date.now() }, meta || {})); savePolls(); }
+  return r;
+}
+async function pollVote(id, pollUpdates) {
+  const p = POLLS.get(id), msg = SENT.get(id); if (!p || !msg) return;
+  const votes = baileys.getAggregateVotesInPollMessage({ message: msg, pollUpdates });
+  const pick = (votes.find(v => v.voters && v.voters.length) || {}).name; if (!pick || p.answer === pick) return;
+  p.answer = pick; p.at = Date.now(); savePolls();
+  log("booking", "סקר" + (p.test ? " (ניסיון)" : "") + ": " + p.phone + " בחר " + pick);
+  if (pick === POLL_YES) await waSend(p.jid, { text: "מעולה, נתראה! ✂️" });
+  else await waSend(p.jid, { text: p.test ? "זה רק ניסיון 🙂 בפועל התור היה מתבטל עכשיו, והיית מקבל קישור לקביעת תור חדש:\n" + siteUrl() : "התור בוטל. לקביעת תור חדש: " + siteUrl() });
+}
 async function waSend(jid, content) { const r = remember(await sock.sendMessage(jid, content)); if (r && r.key && content && content.text) chatAdd(jid, "", { id: r.key.id, me: 1, text: content.text, st: 1 }); return r; }
 /* ---------- live chat for the admin: conversations of the bot number, kept on this Mac only (never pushed to GitHub) ---------- */
 const CHAT_FILE = path.join(__dirname, "chats.json");
@@ -350,7 +370,8 @@ async function startWA() {
   sock.ev.on("creds.update", saveCreds);
   sock.ev.on("messages.update", ups => { for (const u of ups) { const v = u.key && u.key.fromMe && DLV.get(u.key.id), st = u.update && u.update.status;
     if (v && typeof st === "number" && st > v.st) { v.st = st; dlvDirty = true; }
-    if (u.key && u.key.fromMe && typeof st === "number") chatStatus(u.key.id, st); } });
+    if (u.key && u.key.fromMe && typeof st === "number") chatStatus(u.key.id, st);
+    if (u.update && u.update.pollUpdates && u.key && POLLS.has(u.key.id)) pollVote(u.key.id, u.update.pollUpdates).catch(e => log("error", "סקר: " + e.message)); } });
   sock.ev.on("connection.update", u => {
     if (u.qr) {
       lastQr = u.qr; waState = "qr";
@@ -394,7 +415,7 @@ async function startWA() {
     if (type !== "notify") return;
     for (const m of messages) {
       try {
-        if (!m.message || m.key.fromMe) continue;
+        if (!m.message || m.key.fromMe || m.message.pollUpdateMessage) continue; // a poll vote is handled in messages.update
         let jid = m.key.remoteJid || "";
         if (jid.endsWith("@g.us") || jid === "status@broadcast") continue; // no groups / status
         const pnJid = jid.endsWith("@s.whatsapp.net") ? jid : (m.key.senderPn || m.key.remoteJidAlt || m.key.participantPn || "");
@@ -1093,6 +1114,11 @@ async function cmdTick() {
           Object.values(d).forEach(a => { if (a && a.kind === "appt" && a.phone && phoneOk(pLocal(a.phone))) ph.add(pLocal(a.phone)); });
           Object.values(d).forEach(a => { if (!a || a.kind !== "client") return; if (a.marketingOk) { ok++; if (a.marketingVia === "site") okSite++; else if (a.marketingVia === "whatsapp") okWa++; } if (a.optOut) out++; if (a.winbackAt) wb++; if (a.consentAskedAt) asked++; });
           res.push({ op: "stats", ok: true, clients: ph.size, consent: ok, viaSite: okSite, viaWhatsapp: okWa, consentAsked: asked, optOut: out, winbackSent: wb });
+        } else if (c.op === "polltest") {
+          const ph = pLocal(String(c.phone || "0536670760"));
+          sendPoll(ph, String(c.text || ("תזכורת מ" + ((CFG.biz && CFG.biz.name) || "המספרה") + ": יש לך תור מחר ב-18:30.\nמגיעים?")), { test: true })
+            .then(() => log("booking", "סקר ניסיון נשלח ל-" + ph)).catch(e => log("error", "סקר ניסיון נכשל: " + e.message));
+          res.push({ op: "polltest", phone: ph, ok: true });
         } else res.push({ op: c.op, ok: false, err: "unknown op" });
       });
       return ch ? d : null;
