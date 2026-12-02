@@ -547,7 +547,10 @@ async function adminChat(jid, pnJid, text) {
   if (!t) return false;
   if (st && Date.now() - st.t > 15 * 60e3) ADM.delete(jid);
   let cur = ADM.get(jid);
-  if (/^(ניהול|מנהל|admin)$/i.test(t)) { await menu(); return true; }
+  if (/^(ניהול|מנהל|admin)$/i.test(t)) {
+    if (CFG.plan === "base" && !devPhones().includes(phone)) { await say("תפריט המנהל בוואטסאפ זמין במסלול פרו 🙂\nלשדרוג כתבו לשלמה: 053-667-0760\nבינתיים אפשר לחסום שעות ולסגור חופשה מהפאנל באתר."); return true; }
+    await menu(); return true;
+  }
   if (!cur) return false; // not in the owner menu: the message goes through the normal client flow
   if (/^(יציאה|סיום)$/.test(t)) { ADM.delete(jid); await say("👋 יצאת מתפריט המנהל. לחזרה שלחו *ניהול*"); return true; }
   if (/^(0|תפריט|ביטול)$/.test(t)) { await menu(); return true; }
