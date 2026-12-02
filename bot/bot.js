@@ -248,12 +248,13 @@ function slotFree(docs, day, time, dur) {
 /* keep what we sent so WhatsApp can ask for it again (otherwise the phone shows "waiting for this message") */
 const SENT_FILE = path.join(__dirname, "sent-cache.json");
 const SENT = new Map();
+function saveSent() { try { fs.writeFileSync(SENT_FILE, JSON.stringify([...SENT], baileys.BufferJSON.replacer)); } catch (_) {} }
 try { for (const [k, v] of JSON.parse(fs.readFileSync(SENT_FILE, "utf8"), baileys.BufferJSON.reviver)) SENT.set(k, v); } catch (_) {}
 let sentSaveT = null;
 function remember(r) {
   if (r && r.key && r.key.id && r.message) {
     SENT.set(r.key.id, r.message); if (SENT.size > 2000) SENT.delete(SENT.keys().next().value);
-    clearTimeout(sentSaveT); sentSaveT = setTimeout(() => { try { fs.writeFileSync(SENT_FILE, JSON.stringify([...SENT], baileys.BufferJSON.replacer)); } catch (_) {} }, 2000);
+    clearTimeout(sentSaveT); sentSaveT = setTimeout(saveSent, 2000);
   }
   return r;
 }
@@ -1130,7 +1131,7 @@ async function statusBye(kind) {
   await statusSend((kind === "stop" ? "⏸️ הבוט של " + botName() + " נעצר עכשיו" : "🔄 הבוט של " + botName() + " מופעל מחדש, חוזר בעוד דקה") + " · " + hm());
   return true;
 }
-for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, async () => { try { await Promise.race([statusBye(fs.existsSync(path.join(__dirname, ".stopping")) ? "stop" : "restart"), new Promise(r => setTimeout(r, 1200))]); } catch {} try { fs.rmSync(path.join(__dirname, ".stopping"), { force: true }); } catch {} process.exit(0); });
+for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, async () => { try { await Promise.race([statusBye(fs.existsSync(path.join(__dirname, ".stopping")) ? "stop" : "restart"), new Promise(r => setTimeout(r, 1200))]); } catch {} try { fs.rmSync(path.join(__dirname, ".stopping"), { force: true }); } catch {} saveSent(); process.exit(0); });
 
 /* ---------- go ---------- */
 (async () => {
