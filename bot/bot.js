@@ -890,6 +890,7 @@ const server = http.createServer(async (req, res) => {
 /* ---------- reminders: every minute ---------- */
 let reminderBusy = false;
 /* journey: confirmation for appointments Ariel adds by hand + evening-before reminder */
+const MANUAL_ADMIN_FROM = Date.parse("2026-12-02T05:30:00Z"); // admin notice for manual appointments, only new ones
 const MANUAL_CONFIRM_FROM = Date.parse("2026-11-05T15:30:00Z"); // never message appointments added before this feature
 let journeyBusy = false;
 async function journeyTick() {
@@ -899,15 +900,21 @@ async function journeyTick() {
     CFG = await readConfig();
     const st = botSet(), now = Date.now(), nowD = new Date(), today = ymd(nowD);
     const tmr = new Date(nowD); tmr.setDate(tmr.getDate() + 1); const tomorrow = ymd(tmr);
-    const docs = await readStore(), conf = [], eve = [];
+    const docs = await readStore(), conf = [], eve = [], adm = [];
     for (const [id, a] of Object.entries(docs)) {
-      if (!live(a) || a.kind !== "appt" || !a.phone || !a.date || !a.time || a.date < today) continue;
+      if (!live(a) || a.kind !== "appt" || !a.date || !a.time || a.date < today) continue;
       const t = parseYmd(a.date).getTime() + toMin(a.time) * 60e3;
       if (t <= now) continue;
+      if (st.notifyAdmin && a.source !== "web" && a.adminNotified === undefined && (a.created || 0) >= MANUAL_ADMIN_FROM && now - a.created > 2 * 60e3) adm.push([id, a]);
+      if (!a.phone) continue;
       if (st.confirmManual && a.source !== "web" && a.confirmSent === undefined && (a.created || 0) >= MANUAL_CONFIRM_FROM && now - a.created > 2 * 60e3) conf.push([id, a]);
       else if (st.eveRemind && !a.eveReminded && a.date === tomorrow && nowD.getHours() >= (+st.eveRemindHour || 20) && nowD.getHours() < 22 && (!a.created || now - a.created > 3 * 3600e3)) eve.push([id, a]);
     }
-    const doneC = [], doneE = [];
+    const doneC = [], doneE = [], doneA = [];
+    for (const [id, a] of adm) {
+      for (const ph of adminPhones()) await sendWA(ph, fill(st.adminNew, vars(a)) + "\n✍️ נקבע ידנית בניהול").catch(e => log("error", "הודעה למנהל " + ph + " נכשלה: " + e.message));
+      log("booking", "הודעה למנהלים: תור ידני של " + (a.name || a.phone || "") + " (" + a.date + " " + a.time + ")"); doneA.push(id);
+    }
     for (const [id, a] of conf) {
       try { await sendWA(a.phone, fill(st.confirm, vars(a))); log("confirm", "אישור נשלח ל-" + (a.name || a.phone) + " (תור שהוזן ידנית)"); doneC.push(id); }
       catch (e) { log("error", "אישור נכשל ל-" + pLocal(a.phone) + ": " + e.message); if (e.code === "nowa") doneC.push(id); }
@@ -916,7 +923,7 @@ async function journeyTick() {
       try { await sendWA(a.phone, fill(st.eveReminder, vars(a))); log("reminder", "תזכורת ערב נשלחה ל-" + (a.name || a.phone)); doneE.push(id); }
       catch (e) { log("error", "תזכורת ערב נכשלה ל-" + pLocal(a.phone) + ": " + e.message); if (e.code === "nowa") doneE.push(id); }
     }
-    if (doneC.length || doneE.length) await changeStore(d => { doneC.forEach(id => { if (d[id]) d[id].confirmSent = true; }); doneE.forEach(id => { if (d[id]) d[id].eveReminded = true; }); return d; }, "journey messages sent");
+    if (doneC.length || doneE.length || doneA.length) await changeStore(d => { doneC.forEach(id => { if (d[id]) d[id].confirmSent = true; }); doneE.forEach(id => { if (d[id]) d[id].eveReminded = true; }); doneA.forEach(id => { if (d[id]) d[id].adminNotified = true; }); return d; }, "journey messages sent");
   } catch (e) { log("error", "הודעות מסלול: " + e.message); }
   finally { journeyBusy = false; }
 }
