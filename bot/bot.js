@@ -1088,6 +1088,11 @@ async function cmdTick() {
             ch = true; res.push({ op: "del", id: k, ok: true });
           });
           if (!ids.length) res.push({ op: "del", ok: false, err: "not found" });
+        } else if (c.op === "stats") {
+          const ph = new Set(); let ok = 0, okSite = 0, okWa = 0, out = 0, wb = 0, asked = 0;
+          Object.values(d).forEach(a => { if (a && a.kind === "appt" && a.phone && phoneOk(pLocal(a.phone))) ph.add(pLocal(a.phone)); });
+          Object.values(d).forEach(a => { if (!a || a.kind !== "client") return; if (a.marketingOk) { ok++; if (a.marketingVia === "site") okSite++; else if (a.marketingVia === "whatsapp") okWa++; } if (a.optOut) out++; if (a.winbackAt) wb++; if (a.consentAskedAt) asked++; });
+          res.push({ op: "stats", ok: true, clients: ph.size, consent: ok, viaSite: okSite, viaWhatsapp: okWa, consentAsked: asked, optOut: out, winbackSent: wb });
         } else res.push({ op: c.op, ok: false, err: "unknown op" });
       });
       return ch ? d : null;
