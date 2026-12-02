@@ -203,6 +203,8 @@ const DEFAULT_BOT = {
   ]
 };
 const adminPhones = () => { const l = (Array.isArray(CFG.adminPhones) && CFG.adminPhones.length ? CFG.adminPhones : [CFG.wa]).map(pLocal).filter(phoneOk); return [...new Set(l)]; };
+/* technical messages (tests, restarts, connection) go to the developer only, never to the salon owner */
+const devPhones = () => { const l = String(process.env.STATUS_PHONES || process.env.DEV_PHONES || "0536670760").split(/[,\s]+/).map(x => pLocal(x)).filter(phoneOk); return l.length ? [...new Set(l)] : adminPhones(); };
 const SITE_DEFAULT = "https://ariel.barbershops.company/";
 /* the site address can be changed from config.json (siteUrl) */
 const siteUrl = () => { const u = String((CFG && CFG.siteUrl) || SITE_DEFAULT).trim(); return u.endsWith("/") ? u : u + "/"; };
@@ -431,6 +433,7 @@ async function startWA() {
         if (jid.endsWith("@g.us") || jid === "status@broadcast") continue; // no groups / status
         const pnJid = jid.endsWith("@s.whatsapp.net") ? jid : (m.key.senderPn || m.key.remoteJidAlt || m.key.participantPn || "");
         const text = (m.message.conversation || (m.message.extendedTextMessage && m.message.extendedTextMessage.text) || "").trim();
+        if (await adminChat(jid, pnJid, text)) continue;
         if (/^(ביטול|לבטל|בטל|בטלו|אני רוצה לבטל|cancel)(?=$|[\s.!?,])/i.test(text)) { await clientCancel(jid, pnJid); continue; }
         if (/^(הסר|הסירו|להסיר|הסרה|stop|תפסיקו|תפסיק)(?=$|[\s.!?,])/i.test(text)) { await clientOptOut(jid, pnJid); continue; }
         if (/^(כן|בטח|אשמח|yes)(?=$|[\s.!?,]|\p{Extended_Pictographic})/iu.test(text) && await clientConsent(jid, pnJid)) continue;
@@ -508,6 +511,107 @@ async function clientConsent(jid, pnJid) {
     log("winback", phone + " אישר לקבל תזכורת לתספורת הבאה");
     return true;
   } catch (e) { log("error", "אישור הודעות נכשל: " + e.message); return false; }
+}
+
+/* ---------- owner menu on WhatsApp: the salon owner writes to the bot and manages the calendar by numbers (no AI) ---------- */
+const ADM = new Map(); // jid -> { step, data, t }
+const ADMIN_MENU = "1️⃣ התורים של היום\n2️⃣ התורים של מחר\n3️⃣ לחסום שעות (הפסקה)\n4️⃣ חופשה / יום סגור\n5️⃣ לבטל חסימה או חופשה";
+function admDate(t) {
+  const x = String(t || "").trim(), d = new Date(); d.setHours(12, 0, 0, 0);
+  if (/^היום$/.test(x)) return ymd(d);
+  if (/^מחר$/.test(x)) { d.setDate(d.getDate() + 1); return ymd(d); }
+  if (/^מחרתיים$/.test(x)) { d.setDate(d.getDate() + 2); return ymd(d); }
+  const m = /^(\d{1,2})[./-](\d{1,2})(?:[./-](\d{2,4}))?$/.exec(x); if (!m) return "";
+  let y = m[3] ? +m[3] : d.getFullYear(); if (y < 100) y += 2000;
+  const r = new Date(y, +m[2] - 1, +m[1], 12); if (r.getMonth() !== +m[2] - 1) return "";
+  if (!m[3] && r < new Date(d.getTime() - 864e5)) r.setFullYear(y + 1);
+  return ymd(r);
+}
+function admTime(t) {
+  const m = /^(\d{1,2})(?:[:.]?(\d{2}))?$/.exec(String(t || "").trim()); if (!m || +m[1] > 23 || +(m[2] || 0) > 59) return "";
+  return String(+m[1]).padStart(2, "0") + ":" + (m[2] || "00");
+}
+const admDay = s => dateLong(s);
+async function admList(date) {
+  const docs = await readStore();
+  const l = Object.values(docs).filter(a => live(a) && (a.kind === "appt" || a.kind === "block") && a.date === date).sort((x, y) => x.time.localeCompare(y.time));
+  if (!l.length) return "אין תורים ב" + admDay(date) + " 🙂";
+  return "🗓 " + admDay(date) + "\n" + l.map(a => (a.kind === "block" ? "⛔ " + a.time + "–" + fromMin(toMin(a.time) + (+a.dur || 30)) + " " + (a.note || "חסום") : "• " + a.time + " · " + (a.name || "לקוח") + (a.note ? " · " + a.note : "") + (a.confirmed ? " ✅" : ""))).join("\n");
+}
+async function adminChat(jid, pnJid, text) {
+  const phone = pnJid ? "0" + pnJid.split("@")[0].replace(/^972/, "") : "";
+  if (!phoneOk(phone) || !adminPhones().concat(devPhones()).includes(phone)) return false;
+  CFG = await readConfig();
+  const say = t => waSend(jid, { text: t }), t = String(text || "").trim(), st = ADM.get(jid);
+  const menu = () => { ADM.set(jid, { step: "menu", data: {}, t: Date.now() }); return say("👋 תפריט מנהל · " + ((CFG.biz && CFG.biz.name) || "") + "\n\n" + ADMIN_MENU + "\n\nשלחו מספר 👆\n0 = חזרה לתפריט · יציאה = סיום"); };
+  if (!t) return false;
+  if (st && Date.now() - st.t > 15 * 60e3) ADM.delete(jid);
+  let cur = ADM.get(jid);
+  if (/^(ניהול|מנהל|admin)$/i.test(t)) { await menu(); return true; }
+  if (!cur) return false; // not in the owner menu: the message goes through the normal client flow
+  if (/^(יציאה|סיום)$/.test(t)) { ADM.delete(jid); await say("👋 יצאת מתפריט המנהל. לחזרה שלחו *ניהול*"); return true; }
+  if (/^(0|תפריט|ביטול)$/.test(t)) { await menu(); return true; }
+  if (cur.step === "menu") { if (!/^[1-5]$/.test(t)) { await menu(); return true; } cur = null; }
+  const next = (step, data, q) => { ADM.set(jid, { step, data: data || {}, t: Date.now() }); return say(q); };
+  try {
+    if (!cur) {
+      if (t === "1" || t === "2") { const d = new Date(); if (t === "2") d.setDate(d.getDate() + 1); ADM.set(jid, { step: "menu", data: {}, t: Date.now() }); await say(await admList(ymd(d)) + "\n\nלתפריט שלחו 0"); return true; }
+      if (t === "3") { await next("bDay", {}, "⛔ חסימת שעות\nלאיזה יום? (היום / מחר / תאריך כמו 15/12)"); return true; }
+      if (t === "4") { await next("vFrom", {}, "🌴 חופשה / יום סגור\nמאיזה תאריך? (היום / מחר / 15/12)"); return true; }
+      if (t === "5") {
+        const docs = await readStore(), today = ymd(new Date()), items = [];
+        Object.entries(docs).filter(([, a]) => live(a) && a.kind === "block" && a.date >= today).sort((x, y) => (x[1].date + x[1].time).localeCompare(y[1].date + y[1].time))
+          .forEach(([id, a]) => items.push({ kind: "block", id, label: "⛔ " + admDay(a.date) + " " + a.time + "–" + fromMin(toMin(a.time) + (+a.dur || 30)) }));
+        (CFG.vacations || []).forEach((v, i) => { if ((v.to || v.from) >= today) items.push({ kind: "vac", i, from: v.from, label: "🌴 " + admDay(v.from) + (v.to && v.to !== v.from ? " עד " + admDay(v.to) : "") }); });
+        if (!items.length) { ADM.set(jid, { step: "menu", data: {}, t: Date.now() }); await say("אין חסימות או חופשות קרובות.\n\nלתפריט שלחו 0"); return true; }
+        await next("delPick", { items: items.slice(0, 8) }, "מה לבטל?\n" + items.slice(0, 8).map((x, i) => KEYCAP[i + 1] + " " + x.label).join("\n") + "\n\nשלחו מספר");
+        return true;
+      }
+    }
+    const D = cur.data;
+    if (cur.step === "bDay") { const d = admDate(t); if (!d) { await say("לא הבנתי את התאריך 🙏 כתבו היום / מחר / 15/12"); return true; } await next("bFrom", { date: d }, "מאיזו שעה? (למשל 13:00)"); return true; }
+    if (cur.step === "bFrom") { const h = admTime(t); if (!h) { await say("כתבו שעה כמו 13:00"); return true; } await next("bTo", Object.assign(D, { from: h }), "עד איזו שעה?"); return true; }
+    if (cur.step === "bTo") {
+      const h = admTime(t); if (!h || toMin(h) <= toMin(D.from)) { await say("כתבו שעת סיום אחרי " + D.from + " (למשל 14:00)"); return true; }
+      D.to = h; const docs = await readStore();
+      const clash = Object.values(docs).filter(a => live(a) && a.kind === "appt" && a.date === D.date && toMin(a.time) < toMin(D.to) && toMin(a.time) + (+a.dur || 30) > toMin(D.from));
+      await next("bOk", D, "לחסום ב" + admDay(D.date) + " בין " + D.from + " ל-" + D.to + "?" + (clash.length ? "\n⚠️ יש תורים בזמן הזה (הם לא יבוטלו):\n" + clash.map(a => "• " + a.time + " " + (a.name || "")).join("\n") : "") + "\n\nהשיבו *כן* לאישור");
+      return true;
+    }
+    if (cur.step === "bOk") {
+      if (!/^(כן|אישור|ok|👍)/i.test(t)) { await menu(); return true; }
+      const id = "w" + Date.now().toString(36);
+      await changeStore(d => { d[id] = { kind: "block", date: D.date, time: D.from, dur: toMin(D.to) - toMin(D.from), name: "", phone: "", note: "הפסקה", created: Date.now(), by: "whatsapp" }; return d; }, "owner blocked time (whatsapp)");
+      ADM.set(jid, { step: "menu", data: {}, t: Date.now() }); log("booking", "חסימה מוואטסאפ: " + D.date + " " + D.from + "–" + D.to);
+      await say("✅ נחסם: " + admDay(D.date) + " " + D.from + "–" + D.to + "\nהלקוחות לא יוכלו לקבוע בזמן הזה.\n\nלתפריט שלחו 0"); return true;
+    }
+    if (cur.step === "vFrom") { const d = admDate(t); if (!d) { await say("לא הבנתי את התאריך 🙏 כתבו היום / מחר / 15/12"); return true; } await next("vTo", { from: d }, "עד איזה תאריך? (אותו יום = שלחו *אותו יום*)"); return true; }
+    if (cur.step === "vTo") {
+      const d = /^אותו יום$/.test(t) ? D.from : admDate(t); if (!d || d < D.from) { await say("כתבו תאריך סיום, למשל 20/12, או *אותו יום*"); return true; }
+      D.to = d; const docs = await readStore();
+      const n = Object.values(docs).filter(a => live(a) && a.kind === "appt" && a.date >= D.from && a.date <= D.to).length;
+      await next("vOk", D, "לסגור את היומן " + (D.to === D.from ? "ב" + admDay(D.from) : "מ" + admDay(D.from) + " עד " + admDay(D.to)) + "?" + (n ? "\n⚠️ יש " + n + " תורים בימים האלה (הם לא יבוטלו, כדאי לטפל בהם)" : "") + "\n\nהשיבו *כן* לאישור");
+      return true;
+    }
+    if (cur.step === "vOk") {
+      if (!/^(כן|אישור|ok|👍)/i.test(t)) { await menu(); return true; }
+      await updateFile("config.json", readConfig, writeConfig, c => { c.vacations = (c.vacations || []).concat([{ from: D.from, to: D.to, note: "" }]); return c; }, "owner vacation (whatsapp)");
+      ADM.set(jid, { step: "menu", data: {}, t: Date.now() }); log("booking", "חופשה מוואטסאפ: " + D.from + "–" + D.to);
+      await say("✅ היומן סגור " + (D.to === D.from ? "ב" + admDay(D.from) : "מ" + admDay(D.from) + " עד " + admDay(D.to)) + " 🌴\n\nלתפריט שלחו 0"); return true;
+    }
+    if (cur.step === "delPick") {
+      const x = D.items[+t - 1]; if (!x) { await say("שלחו מספר מהרשימה"); return true; }
+      await next("delOk", { x }, "לבטל: " + x.label + "?\nהשיבו *כן* לאישור"); return true;
+    }
+    if (cur.step === "delOk") {
+      if (!/^(כן|אישור|ok|👍)/i.test(t)) { await menu(); return true; }
+      const x = D.x;
+      if (x.kind === "block") await changeStore(d => { if (!d[x.id]) return null; delete d[x.id]; return d; }, "owner removed block (whatsapp)");
+      else await updateFile("config.json", readConfig, writeConfig, c => { const before = (c.vacations || []).length; c.vacations = (c.vacations || []).filter(v => v.from !== x.from); return c.vacations.length === before ? null : c; }, "owner removed vacation (whatsapp)");
+      ADM.set(jid, { step: "menu", data: {}, t: Date.now() }); await say("✅ בוטל: " + x.label + "\n\nלתפריט שלחו 0"); return true;
+    }
+  } catch (e) { log("error", "תפריט מנהל: " + e.message); ADM.delete(jid); await say("משהו השתבש 🙏 נסו שוב (0 לתפריט)"); return true; }
+  await menu(); return true;
 }
 
 /* ---------- numbered menu: any message gets the menu (once a day), the client answers with a number ---------- */
@@ -630,7 +734,7 @@ async function testAllMessages(to) {
 }
 async function reviewTest() {
   const st = botSet(), texts = st.reviewTexts && st.reviewTexts.length ? st.reviewTexts : DEFAULT_BOT.reviewTexts;
-  for (const ph of adminPhones()) {
+  for (const ph of devPhones()) {
     await sendWA(ph, "🧪 בדיקה – כך הלקוח יקבל את בקשת הביקורת:\n\n" + reviewMsg(st, texts, {}, "אריאל")).catch(e => log("error", "בדיקה ל-" + ph + " נכשלה: " + e.message));
     await new Promise(r => setTimeout(r, 4000));
   }
@@ -641,7 +745,7 @@ async function winbackTest() {
   const st = botSet(), texts = (st.winbackTexts && st.winbackTexts.length ? st.winbackTexts : DEFAULT_BOT.winbackTexts);
   const order = texts.map((t, i) => i).sort(() => Math.random() - 0.5);
   let k = 0;
-  for (const ph of adminPhones()) {
+  for (const ph of devPhones()) {
     for (let n = 0; n < 2; n++) {
       const msg = "🧪 בדיקה (" + (n + 1) + "/2)\n\nפרסומת\n" + fill(texts[order[k++ % texts.length]] + (st.winbackFooter || ""), vars({}, { first: "" })).replace(/^\s*,\s*/, "").replace(/ {2,}/g, " ").replace(/ +(?=[,!])/g, "");
       await sendWA(ph, msg).catch(e => log("error", "בדיקה ל-" + ph + " נכשלה: " + e.message));
@@ -667,7 +771,7 @@ async function winbackTick() {
       await updateFile("config.json", readConfig, writeConfig, c => { if (!c.confirmTest) return null; delete c.confirmTest; return c; }, "confirm test done");
       CFG = await readConfig();
       const d = new Date(); d.setDate(d.getDate() + 1);
-      for (const ph of adminPhones()) {
+      for (const ph of devPhones()) {
         const a = { name: "דני", phone: ph, date: ymd(d), time: "18:00", dur: 30, note: ((CFG.services || [])[0] || {}).name || "תספורת גבר" };
         await sendWA(ph, "🧪 דוגמה – הודעת אישור שהלקוח מקבל:\n\n" + fill(botSet().confirm, vars(a))).catch(e => log("error", "דוגמה נכשלה: " + e.message));
         await new Promise(r => setTimeout(r, 4000));
@@ -851,7 +955,7 @@ const server = http.createServer(async (req, res) => {
     if (p === "/local/test" && req.method === "POST") {
       if (req.headers["cf-connecting-ip"] || req.headers["x-forwarded-for"] || req.headers["x-local-key"] !== LOCAL_KEY) return send(res, 403, { error: "forbidden" });
       const b = await body(req), ph = pLocal(b.phone || "");
-      const list = ph ? adminPhones().filter(x => x === ph) : adminPhones();
+      const list = ph ? devPhones().filter(x => x === ph) : devPhones();
       if (!list.length) return send(res, 400, { error: "not admin" });
       try {
         for (const x of list) await sendWA(x, "🧪 בדיקה מהשרת ✅\nהבוט של " + vars({}).biz + " מחובר ועובד.\n" + new Date().toLocaleString("he-IL", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }));
@@ -977,7 +1081,7 @@ const server = http.createServer(async (req, res) => {
       if (p === "/admin/status") return send(res, 200, { wa: waState, qr: pairCode ? null : lastQr, pair: pairCode, me, gcal: gcalState, url: tunnelUrl, log: LOG.slice(0, 60) });
       if (p === "/admin/test" && req.method === "POST") {
         const b = await body(req);
-        try { CFG = await readConfig(); const list = b.phone ? [b.phone] : adminPhones(); for (const ph of list) await sendWA(ph, "בדיקה ✅ הבוט של " + vars({}).biz + " עובד."); log("test", "הודעת בדיקה נשלחה ל-" + list.join(", ")); return send(res, 200, { ok: true, sent: list }); }
+        try { CFG = await readConfig(); const list = b.phone ? [b.phone] : devPhones(); for (const ph of list) await sendWA(ph, "בדיקה ✅ הבוט של " + vars({}).biz + " עובד."); log("test", "הודעת בדיקה נשלחה ל-" + list.join(", ")); return send(res, 200, { ok: true, sent: list }); }
         catch (e) { return send(res, 503, { error: e.code || e.message }); }
       }
       if (p === "/admin/cancel" && req.method === "POST") {
@@ -1267,7 +1371,7 @@ function startTunnel() {
 }
 
 /* ---------- status announcements (to the server owner): before stop/restart, on start, on reconnect ---------- */
-const STATUS_PHONES = String(process.env.STATUS_PHONES || "0536670760").split(/[,\s]+/).map(x => pLocal(x)).filter(Boolean);
+const STATUS_PHONES = devPhones();
 let wasOpenOnce = false, droppedAt = 0, byeSent = false;
 const hm = () => new Date().toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Jerusalem" });
 const botName = () => { try { return vars({}).biz || "הבוט"; } catch { return "הבוט"; } };
