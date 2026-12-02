@@ -12,7 +12,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const http = require("node:http");
 const { spawn } = require("node:child_process");
-const { webcrypto: wc, createHash, randomInt } = require("node:crypto");
+const { webcrypto: wc, createHash, randomInt, generateKeyPairSync, privateDecrypt, createPrivateKey, createPublicKey, createDecipheriv, constants: CC } = require("node:crypto");
 const zlib = require("node:zlib");
 const baileys = require("baileys");
 const makeWASocket = baileys.default;
@@ -1037,6 +1037,66 @@ async function gcalTick(force) {
   finally { gcalBusy = false; }
 }
 
+/* ---------- encrypted command box (cmds.json): lets Claude add/remove appointments and blocks ----------
+   The bot keeps a private RSA key on the server and publishes only the public key (bot/cmd-pub.pem).
+   Each item = RSA-OAEP(SHA-256)-wrapped AES-256-GCM key + iv + ciphertext; nothing readable is left in the repo. */
+const CMD_KEY_FILE = path.join(__dirname, "cmd-key.pem");
+let cmdPriv = null, cmdBusy = false;
+async function cmdInit() {
+  try {
+    if (!fs.existsSync(CMD_KEY_FILE)) {
+      const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 3072 });
+      fs.writeFileSync(CMD_KEY_FILE, privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
+    }
+    cmdPriv = createPrivateKey(fs.readFileSync(CMD_KEY_FILE, "utf8"));
+    const pub = createPublicKey(cmdPriv).export({ type: "spki", format: "pem" });
+    if ((await ghGet("bot/cmd-pub.pem")) !== pub) await ghPut("bot/cmd-pub.pem", pub, "command key");
+  } catch (e) { log("error", "תיבת פקודות: " + e.message); }
+}
+function cmdOpen(it) {
+  const k = privateDecrypt({ key: cmdPriv, padding: CC.RSA_PKCS1_OAEP_PADDING, oaepHash: "sha256" }, Buffer.from(it.k, "base64"));
+  const ct = Buffer.from(it.d, "base64"), d = createDecipheriv("aes-256-gcm", k, Buffer.from(it.iv, "base64"));
+  d.setAuthTag(ct.subarray(ct.length - 16));
+  return JSON.parse(Buffer.concat([d.update(ct.subarray(0, ct.length - 16)), d.final()]).toString("utf8"));
+}
+async function cmdTick() {
+  if (cmdBusy || !cmdPriv) return;
+  cmdBusy = true;
+  try {
+    const t = await ghGet("cmds.json"); if (!t) return;
+    const box = JSON.parse(t); if (!Array.isArray(box.items) || !box.items.length) return;
+    const cmds = [], res = [];
+    for (const it of box.items) { try { cmds.push(cmdOpen(it)); } catch (e) { res.push({ ok: false, err: "decrypt" }); } }
+    const okD = x => /^\d{4}-\d{2}-\d{2}$/.test(x || ""), okT = x => /^\d{2}:\d{2}$/.test(x || "");
+    await changeStore(d => {
+      let ch = false;
+      cmds.forEach((c, i) => {
+        if (c.op === "appt" || c.op === "block") {
+          if (!okD(c.date) || !okT(c.time)) { res.push({ op: c.op, ok: false, err: "date/time" }); return; }
+          const id = "c" + Date.now().toString(36) + i;
+          const r = { kind: c.op, date: c.date, time: c.time, dur: Math.max(5, +c.dur || 30), name: String(c.name || "").trim(), phone: String(c.phone || "").trim(), note: String(c.note || "").trim(), created: Date.now(), by: "claude" };
+          if (c.op === "appt" && c.price) r.price = +c.price || 0;
+          if (c.op === "appt" && c.noClientMsg) r.confirmSent = true;
+          d[id] = r; ch = true; res.push({ op: c.op, id, date: c.date, time: c.time, ok: true });
+        } else if (c.op === "del") {
+          const ids = c.id ? [c.id] : Object.keys(d).filter(k => live(d[k]) && d[k].date === c.date && d[k].time === c.time && (!c.kind || d[k].kind === c.kind));
+          ids.filter(k => d[k]).forEach(k => {
+            const a = d[k];
+            if (a.kind === "appt" && a.phone && !c.quiet) { d[k] = Object.assign({}, a, { status: "cancelled", cancelledAt: Date.now(), cancelledBy: "admin", cancelNotified: false }); }
+            else delete d[k];
+            ch = true; res.push({ op: "del", id: k, ok: true });
+          });
+          if (!ids.length) res.push({ op: "del", ok: false, err: "not found" });
+        } else res.push({ op: c.op, ok: false, err: "unknown op" });
+      });
+      return ch ? d : null;
+    }, "claude command");
+    await ghPut("cmds.json", JSON.stringify({ items: [], last: { at: new Date().toISOString(), res } }), "command done");
+    log("booking", "פקודות בוצעו: " + res.map(r => (r.op || "?") + (r.ok ? "✓" : "✗")).join(" "));
+  } catch (e) { log("error", "תיבת פקודות: " + e.message); }
+  finally { cmdBusy = false; }
+}
+
 /* ---------- public address: free cloudflared tunnel, written into config.json ---------- */
 let tunnelUrl = PUBLIC_URL || null;
 async function publishUrl(u) {
@@ -1088,6 +1148,7 @@ for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, async () => { try { awa
   setTimeout(() => chatBackupTick(true), 90e3); setInterval(() => chatBackupTick(false), 30 * 60e3);
   setInterval(() => gcalTick(false), 60e3);
   setInterval(winbackTick, 60e3);
+  cmdInit().then(() => { setTimeout(cmdTick, 15e3); setInterval(cmdTick, 60e3); });
   setInterval(openRemindTick, 60e3);
   setInterval(reviewAskTick, 2 * 60e3);
   setInterval(inboxTick, 45e3); setTimeout(inboxTick, 5000); setTimeout(() => gcalTick(true), 8000);
