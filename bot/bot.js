@@ -435,10 +435,12 @@ async function startWA() {
         if (/^(הסר|הסירו|להסיר|הסרה|stop|תפסיקו|תפסיק)(?=$|[\s.!?,])/i.test(text)) { await clientOptOut(jid, pnJid); continue; }
         if (/^(כן|בטח|אשמח|yes)(?=$|[\s.!?,]|\p{Extended_Pictographic})/iu.test(text) && await clientConsent(jid, pnJid)) continue;
         if (!pnJid && !jid.endsWith("@lid")) continue;
+        const pick = menuPick(text);
+        if (pick) { repliedAt.set(jid, Date.now()); await menuAnswer(jid, pnJid, pick, m.pushName || ""); continue; }
         const last = repliedAt.get(jid) || 0;
         if (Date.now() - last < 24 * 3600e3) continue; // answer each person at most once a day
         repliedAt.set(jid, Date.now());
-        await waSend(jid, { text: fill(botSet().autoReply, vars({})) });
+        await waSend(jid, { text: menuText(m.pushName || "") });
       } catch (e) { log("error", "תשובה אוטומטית נכשלה: " + e.message); }
     }
   });
@@ -506,6 +508,53 @@ async function clientConsent(jid, pnJid) {
     log("winback", phone + " אישר לקבל תזכורת לתספורת הבאה");
     return true;
   } catch (e) { log("error", "אישור הודעות נכשל: " + e.message); return false; }
+}
+
+/* ---------- numbered menu: any message gets the menu (once a day), the client answers with a number ---------- */
+const MENU = ["מתי התור שלי", "להזיז תור", "לבטל תור", "כתובת והגעה", "שעות פתיחה", "מחירים", "לקבוע תור", "לדבר עם העסק"];
+const KEYCAP = ["0️⃣", "1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣"];
+function menuText(push) {
+  const first = String(push || "").trim().split(" ")[0], biz = (CFG.biz && CFG.biz.name) || "המספרה";
+  return "היי" + (first && /^[\p{L}'"-]{2,20}$/u.test(first) ? " " + first : "") + " 👋 כאן הבוט של " + biz + ". במה אפשר לעזור?\n\n"
+    + MENU.map((t, i) => KEYCAP[i + 1] + " " + (i === 7 ? "לדבר עם " + biz : t)).join("\n") + "\n\nשלחו את המספר של מה שאתם צריכים 👆";
+}
+function menuPick(text) {
+  const t = String(text || "").replace(/\uFE0F|\u20E3/g, "").trim();
+  if (/^[0-8]$/.test(t)) return t === "0" ? "menu" : +t;
+  if (/^(תפריט|menu|אפשרויות|עזרה)$/i.test(t)) return "menu";
+  if (/^(מחירים|מחיר|מחירון|כמה עולה)/.test(t)) return 6;
+  if (/^(שעות|שעות פתיחה|מתי פתוח)/.test(t)) return 5;
+  if (/^(כתובת|איפה|מיקום)/.test(t)) return 4;
+  return 0;
+}
+async function menuAnswer(jid, pnJid, pick, push) {
+  CFG = await readConfig();
+  const biz = (CFG.biz && CFG.biz.name) || "המספרה", back = "\n\nלתפריט שלחו 0";
+  const phone = pnJid ? "0" + pnJid.split("@")[0].replace(/^972/, "") : "";
+  const say = t => waSend(jid, { text: t });
+  if (pick === "menu") return say(menuText(push));
+  const next = async () => {
+    if (!phoneOk(phone)) return null;
+    const docs = await readStore(), now = Date.now();
+    return Object.entries(docs).filter(([, a]) => live(a) && a.kind === "appt" && pLocal(a.phone) === phone && a.date && a.time && parseYmd(a.date).getTime() + toMin(a.time) * 60e3 > now)
+      .sort((x, y) => (x[1].date + x[1].time).localeCompare(y[1].date + y[1].time));
+  };
+  if (pick === 1 || pick === 2 || pick === 3) {
+    const list = await next();
+    if (!list || !list.length) return say("לא מצאתי תור קרוב על המספר הזה.\n✂️ לקביעת תור: " + siteUrl() + back);
+    const [id, a] = list[0], when = "🗓 " + dateLong(a.date) + " בשעה " + a.time + (a.note ? "\n💈 " + a.note : "");
+    if (pick === 1) return say((list.length > 1 ? "התורים הקרובים שלך:\n" + list.map(([, x]) => "🗓 " + dateLong(x.date) + " בשעה " + x.time).join("\n") : "התור הקרוב שלך:\n" + when) + "\n📍 " + ((CFG.biz && CFG.biz.area) || "") + back);
+    if (pick === 2) return say("להזזת התור:\n" + when + "\n\n🔄 לבחירת יום ושעה חדשים:\n" + rsvpLinks({ id, phone }).change + back);
+    return say("לביטול התור:\n" + when + "\n\n❌ השיבו *ביטול* והתור יבוטל" + back);
+  }
+  if (pick === 4) { const ar = (CFG.biz && CFG.biz.area) || ""; return say("📍 " + ar + "\n🚗 ניווט בוויז: https://waze.com/ul?q=" + encodeURIComponent(ar) + "&navigate=yes" + back); }
+  if (pick === 5) return say("🕐 שעות פתיחה:\n" + (CFG.hours || []).map((h, i) => "יום " + WD[i] + ": " + (h.closed ? "סגור" : h.open + "–" + h.close)).join("\n") + back);
+  if (pick === 6) return say("💈 מחירים:\n" + (CFG.services || []).map(v => "• " + v.name + " · " + v.price + " ₪").join("\n") + ((CFG.addons || []).length ? "\n\nתוספות:\n" + CFG.addons.map(v => "• " + v.name + " · " + v.price + " ₪").join("\n") : "") + "\n\n✂️ לקביעת תור: " + siteUrl() + back);
+  if (pick === 7) return say("✂️ קובעים תור כאן, לוקח 30 שניות:\n" + siteUrl() + back);
+  if (pick === 8) {
+    for (const ph of adminPhones()) await sendWA(ph, "💬 " + (push || "לקוח") + (phoneOk(phone) ? " · " + phone : "") + " ביקש לדבר איתך דרך הבוט").catch(() => {});
+    return say("העברתי ל" + biz + " שביקשת לדבר, הוא יחזור אליך בהקדם 🙏\n📞 אפשר גם לכתוב ישירות: " + (CFG.wa || "") + back);
+  }
 }
 
 /* client replies "הסר": no more come-back messages */
