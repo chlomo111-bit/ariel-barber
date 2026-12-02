@@ -1126,7 +1126,13 @@ const STATUS_PHONES = String(process.env.STATUS_PHONES || "0536670760").split(/[
 let wasOpenOnce = false, droppedAt = 0, byeSent = false;
 const hm = () => new Date().toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Jerusalem" });
 const botName = () => { try { return vars({}).biz || "הבוט"; } catch { return "הבוט"; } };
-async function statusSend(text) { for (const x of STATUS_PHONES) { try { await sendWA(x, text); } catch (e) { log("error", "הודעת סטטוס נכשלה: " + e.message); } } }
+const sessFresh = new Set();
+/* after a restart the encryption session with the owner's phone can be out of sync ("waiting for this message"): rebuild it once per run before the first status message */
+async function freshSession(x) {
+  if (sessFresh.has(x) || !sock || typeof sock.assertSessions !== "function") return; sessFresh.add(x);
+  try { const [r] = await sock.onWhatsApp(pIntl(x)); if (r && r.exists) await sock.assertSessions([r.jid], true); } catch (e) { log("error", "רענון הצפנה: " + e.message); }
+}
+async function statusSend(text) { for (const x of STATUS_PHONES) { try { await freshSession(x); await sendWA(x, text); } catch (e) { log("error", "הודעת סטטוס נכשלה: " + e.message); } } }
 function statusOpen() {
   if (!wasOpenOnce) { wasOpenOnce = true; setTimeout(() => statusSend("▶️ הבוט של " + botName() + " הופעל ומחובר · " + hm()), 4000); return; }
   if (droppedAt) { const m = Math.max(1, Math.round((Date.now() - droppedAt) / 60000)); droppedAt = 0; if (m >= 2) setTimeout(() => statusSend("🟢 הבוט של " + botName() + " חזר להיות מחובר · " + hm() + " (מנותק " + m + " דק׳)"), 4000); }
