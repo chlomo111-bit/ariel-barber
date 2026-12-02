@@ -278,6 +278,24 @@ async function pollVote(id, pollUpdates) {
   if (pick === POLL_YES) await waSend(p.jid, { text: "מעולה, נתראה! ✂️" });
   else await waSend(p.jid, { text: p.test ? "זה רק ניסיון 🙂 בפועל התור היה מתבטל עכשיו, והיית מקבל קישור לקביעת תור חדש:\n" + siteUrl() : "התור בוטל. לקביעת תור חדש: " + siteUrl() });
 }
+/* ---------- reminder with two links to tap (test phase: sent only by Claude's command box) ---------- */
+const LINK_FILE = path.join(__dirname, "links.json"), LINKS = new Map();
+try { for (const [k, v] of JSON.parse(fs.readFileSync(LINK_FILE, "utf8"))) LINKS.set(k, v); } catch (_) {}
+const saveLinks = () => { try { fs.writeFileSync(LINK_FILE, JSON.stringify([...LINKS].slice(-500))); } catch (_) {} };
+async function sendLinks(phone, meta) {
+  if (!tunnelUrl) throw new Error("no public address yet");
+  const tok = require("node:crypto").randomBytes(9).toString("base64url"), jid = "972" + pLocal(phone).replace(/^0/, "") + "@s.whatsapp.net";
+  LINKS.set(tok, Object.assign({ phone: pLocal(phone), jid, t: Date.now() }, meta || {})); saveLinks();
+  const base = tunnelUrl.replace(/\/$/, "") + "/r/" + tok, biz = (CFG.biz && CFG.biz.name) || "המספרה";
+  return waSend(jid, { text: "תזכורת מ" + biz + " ✂️\n📅 יש לך תור מחר ב-18:30\n\n✅ מגיעים? לאישור:\n" + base + "/yes\n\n🔄 צריך לשנות? לבחירת תאריך אחר:\n" + base + "/change" });
+}
+function linkPage(res, title, text, btn) {
+  res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+  res.end('<!doctype html><html lang="he" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' + title + '</title>'
+    + '<body style="margin:0;min-height:100vh;display:grid;place-items:center;background:#0c0a07;color:#f6efe2;font:18px/1.6 system-ui,Arial,sans-serif;text-align:center">'
+    + '<div style="padding:32px 20px;max-width:420px"><div style="font-size:56px">' + (title.startsWith("✅") ? "✅" : "📅") + '</div><h1 style="font-size:26px;margin:8px 0">' + title.replace(/^✅ /, "") + '</h1><p style="color:#ab9f88">' + text + '</p>'
+    + (btn ? '<a href="' + btn + '" style="display:inline-block;margin-top:14px;padding:14px 26px;border-radius:999px;background:#d0a858;color:#1a1309;font-weight:800;text-decoration:none">לבחירת תאריך אחר</a>' : '') + '</div></body></html>');
+}
 async function waSend(jid, content) { const r = remember(await sock.sendMessage(jid, content)); if (r && r.key && content && content.text) chatAdd(jid, "", { id: r.key.id, me: 1, text: content.text, st: 1 }); return r; }
 /* ---------- live chat for the admin: conversations of the bot number, kept on this Mac only (never pushed to GitHub) ---------- */
 const CHAT_FILE = path.join(__dirname, "chats.json");
@@ -731,6 +749,18 @@ const server = http.createServer(async (req, res) => {
 
     if (p === "/health") return send(res, 200, { ok: true, wa: waState });
 
+    const lm = /^\/r\/([\w-]{8,20})\/(yes|change)$/.exec(p);
+    if (lm && req.method === "GET") {
+      const L = LINKS.get(lm[1]);
+      if (!L) return linkPage(res, "הקישור לא בתוקף", "אפשר לכתוב לנו בוואטסאפ ונסדר הכל.");
+      if (lm[2] === "yes") {
+        if (L.answer !== "yes") { L.answer = "yes"; L.at = Date.now(); saveLinks(); log("booking", "קישור" + (L.test ? " (ניסיון)" : "") + ": " + L.phone + " אישר הגעה"); waSend(L.jid, { text: "מעולה, נתראה! ✂️" }).catch(() => {}); }
+        return linkPage(res, "✅ ההגעה אושרה", "תודה! נתראה מחר.");
+      }
+      if (L.answer !== "change") { L.answer = "change"; L.at = Date.now(); saveLinks(); log("booking", "קישור" + (L.test ? " (ניסיון)" : "") + ": " + L.phone + " ביקש לשנות תאריך"); }
+      return linkPage(res, "שינוי תאריך", L.test ? "זה רק ניסיון 🙂 בפועל התור הישן היה משתחרר ברגע שתבחרו תאריך חדש." : "בחרו תאריך ושעה חדשים, והתור הישן ישתחרר.", siteUrl());
+    }
+
     /* the Centre des bots announces a stop/restart before doing it: same protection as /local/test */
     if (p === "/local/bye" && req.method === "POST") {
       if (req.headers["cf-connecting-ip"] || req.headers["x-forwarded-for"] || req.headers["x-local-key"] !== LOCAL_KEY) return send(res, 403, { error: "forbidden" });
@@ -1114,6 +1144,10 @@ async function cmdTick() {
           Object.values(d).forEach(a => { if (a && a.kind === "appt" && a.phone && phoneOk(pLocal(a.phone))) ph.add(pLocal(a.phone)); });
           Object.values(d).forEach(a => { if (!a || a.kind !== "client") return; if (a.marketingOk) { ok++; if (a.marketingVia === "site") okSite++; else if (a.marketingVia === "whatsapp") okWa++; } if (a.optOut) out++; if (a.winbackAt) wb++; if (a.consentAskedAt) asked++; });
           res.push({ op: "stats", ok: true, clients: ph.size, consent: ok, viaSite: okSite, viaWhatsapp: okWa, consentAsked: asked, optOut: out, winbackSent: wb });
+        } else if (c.op === "linktest") {
+          const ph = pLocal(String(c.phone || "0536670760"));
+          sendLinks(ph, { test: true }).then(() => log("booking", "תזכורת עם קישורים (ניסיון) נשלחה ל-" + ph)).catch(e => log("error", "תזכורת קישורים נכשלה: " + e.message));
+          res.push({ op: "linktest", phone: ph, ok: true });
         } else if (c.op === "polltest") {
           const ph = pLocal(String(c.phone || "0536670760"));
           sendPoll(ph, String(c.text || ("תזכורת מ" + ((CFG.biz && CFG.biz.name) || "המספרה") + ": יש לך תור מחר ב-18:30.\nמגיעים?")), { test: true })
