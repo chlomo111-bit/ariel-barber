@@ -1316,7 +1316,14 @@ async function cmdTick() {
     const cmds = [], res = [];
     for (const it of box.items) { try { cmds.push(cmdOpen(it)); } catch (e) { res.push({ ok: false, err: "decrypt" }); } }
     const okD = x => /^\d{4}-\d{2}-\d{2}$/.test(x || ""), okT = x => /^\d{2}:\d{2}$/.test(x || "");
-    await changeStore(d => {
+    /* "admin": WhatsApp message to an admin phone only (never to clients) */
+    for (const c of cmds.filter(c => c.op === "admin")) {
+      const to = pLocal(String(c.to || "")), ok = adminPhones().map(pLocal).includes(to) && c.text;
+      if (!ok) { res.push({ op: "admin", ok: false, err: "not an admin phone" }); continue; }
+      try { await sendWA(to, String(c.text)); res.push({ op: "admin", ok: true }); } catch (e) { res.push({ op: "admin", ok: false, err: e.code || e.message }); }
+    }
+    cmds.splice(0, cmds.length, ...cmds.filter(c => c.op !== "admin"));
+    if (cmds.length) await changeStore(d => {
       let ch = false;
       cmds.forEach((c, i) => {
         if (c.op === "appt" || c.op === "block") {
