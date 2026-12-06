@@ -1773,6 +1773,8 @@ function usersHtml(){
   return h;
 }
 var allAppts=[],pasteVal="",histVal="",calMonth=null,openDay=null,cmeta={},cliQ="",cliOpen=null,editingNote=false;
+/* clients already registered before this date are friends: come-back reminders allowed unless unticked; new clients need consent */
+var MK_LEGACY_FROM=Date.parse("2026-12-06T20:00:00Z");
 function pkey(v){return normPhone(v).replace(/^\+?972/,"0")}
 function clientsList(){
   var m={},today=ymd(new Date());
@@ -1782,7 +1784,9 @@ function clientsList(){
     if(a.status==="cancelled"){c.cancelled++;return}
     if(a.date<today){c.visits++;if(a.date>c.last)c.last=a.date}else{c.upcoming++;if(!c.next||a.date<c.next)c.next=a.date}});
   Object.keys(cmeta).forEach(function(k){if(!m[k])m[k]={phone:k,name:cmeta[k].name||"",visits:0,upcoming:0,last:"",next:"",list:[]}});
-  return Object.keys(m).map(function(k){var c=m[k],x=cmeta[k]||{};c.note=x.note||"";c.vip=!!x.vip;c.optOut=!!x.optOut;c.winbackAt=x.winbackAt||0;if(x.name)c.name=x.name;return c});
+  return Object.keys(m).map(function(k){var c=m[k],x=cmeta[k]||{};c.note=x.note||"";c.vip=!!x.vip;c.optOut=!!x.optOut;c.winbackAt=x.winbackAt||0;if(x.name)c.name=x.name;
+    var first=c.list.reduce(function(mn,a){return Math.min(mn,a.created||0)},Infinity);c.legacy=first<MK_LEGACY_FROM;c.consent=!!x.marketingOk;
+    c.mk=c.optOut?false:(x.mkManual!==undefined?!!x.mkManual:(c.consent||c.legacy));return c});
 }
 function infoText(){
   var c=pubCfg||cfg,ic={"תספורת גבר":"✂️","תספורת ילד":"👦","תספורת + סידור זקן":"🧔","סידור זקן":"🪒"},WDL=["א׳","ב׳","ג׳","ד׳","ה׳","ו׳","ש׳"];
@@ -1914,6 +1918,8 @@ function cliHtml(){
         '<div class="field"><label for="cliName">שם</label><input id="cliName" data-cname="'+c.phone+'" value="'+esc(c.name)+'"></div>'+
         '<div class="field"><label for="cliPhone">טלפון</label><input id="cliPhone" type="tel" dir="ltr" data-cname="'+c.phone+'" value="'+esc(c.phone)+'"></div>'+
         '<div class="field"><label for="cliNote">הערות פרטיות (למשל: דירוג 1 בצדדים)</label><textarea id="cliNote" data-cnote="'+c.phone+'" rows="2" style="background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:10px;width:100%">'+esc(c.note)+'</textarea></div>'+
+        '<label class="row" style="margin:4px 0 10px"><input type="checkbox" data-cmk="'+c.phone+'" '+(c.mk?'checked':'')+(c.optOut?' disabled':'')+'> לשלוח תזכורת ״הגיע הזמן לתספורת״ (פרסומת)</label>'+
+        '<p class="who" style="margin:-6px 0 10px">'+(c.optOut?'הלקוח השיב ״הסר״ – לא יקבל אף פעם':c.consent?'הלקוח אישר באתר/בוואטסאפ':c.legacy?'לקוח ותיק – מסומן כברירת מחדל':'לקוח חדש בלי אישור – לפי החוק לא נשלח בלי סימון')+'</p>'+
         '<button class="btn" type="button" data-csave="'+c.phone+'">שמור פרטי לקוח</button><div class="msg" id="cliMsg"></div>'+
         '<h3 style="margin-top:14px">הודעה מהבוט</h3><div class="field"><label for="cliSend">טקסט ההודעה</label><textarea id="cliSend" data-cname="'+c.phone+'" rows="6" style="background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:10px;width:100%"></textarea></div>'+
         '<div class="clia"><button class="btn" type="button" id="cliInfo">מלא מידע על המספרה</button><button class="btn primary" type="button" data-csend="'+c.phone+'">שלח בוואטסאפ</button></div><div class="msg" id="cliSendMsg"></div>'+
@@ -2011,7 +2017,10 @@ $("tabBody").addEventListener("input",function(e){
   else if(d.g){var path=d.g.split("."),o=draft;for(var i=0;i<path.length-1;i++)o=o[path[i]];o[path[path.length-1]]=d.num?(+t.value||0):t.value;markDirty();if(d.g==="wa")waCheck()}
 });
 $("tabBody").addEventListener("change",async function(e){
-  var t=e.target;if(!t.dataset||!t.dataset.paid)return;
+  var t=e.target;
+  if(t.dataset&&t.dataset.cmk){var ph=t.dataset.cmk,cur=cmeta[ph]||{},rec=Object.assign({},cur,{kind:"client",phone:ph,mkManual:t.checked,mkManualAt:Date.now()});
+    try{await db.collection("data/users/"+uid).doc("c"+ph).set(rec);setStatus(t.checked?"✓ הלקוח יקבל תזכורות":"✓ הלקוח לא יקבל תזכורות")}catch(_){setStatus("השמירה נכשלה","dirty");t.checked=!t.checked}return}
+  if(!t.dataset||!t.dataset.paid)return;
   var a=store[t.dataset.paid];if(!a)return;var cp=clone(a);cp.paid=Math.max(0,+t.value||0);editingNote=false;
   try{await db.collection("data/users/"+uid).doc(t.dataset.paid).set(cp);setStatus("✓ הסכום נשמר")}catch(_){setStatus("השמירה נכשלה","dirty")}
 });
@@ -2033,7 +2042,7 @@ $("tabBody").addEventListener("click",async function(e){
   if(t.dataset.newfor){var c=clientsList().filter(function(x){return x.phone===t.dataset.newfor})[0];curTab="cal";ssSet(curTab);renderTabs();renderTab();
     $("aKind").value="appt";$("aName").value=c?c.name:"";$("aPhone").value=t.dataset.newfor;$("aDate").focus();$("aAdd").scrollIntoView({behavior:reduce?"auto":"smooth",block:"center"});return}
   if(t.dataset.vip||t.dataset.csave){
-    var ph=t.dataset.vip||t.dataset.csave,cur=cmeta[ph]||{},rec={kind:"client",phone:ph,name:cur.name||"",note:cur.note||"",vip:!!cur.vip};
+    var ph=t.dataset.vip||t.dataset.csave,cur=cmeta[ph]||{},rec=Object.assign({},cur,{kind:"client",phone:ph,name:cur.name||"",note:cur.note||"",vip:!!cur.vip});
     if(t.dataset.vip)rec.vip=!rec.vip;
     if(t.dataset.csave){var ne=$("cliName"),no=$("cliNote");if(ne)rec.name=ne.value.trim();if(no)rec.note=no.value.trim()}
     editingNote=false;

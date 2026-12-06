@@ -757,6 +757,7 @@ async function winbackTest() {
   }
   log("winback", "נשלחו הודעות בדיקה למנהלים");
 }
+const MK_LEGACY_FROM = Date.parse("2026-12-06T20:00:00Z");
 async function winbackTick() {
   if (wbBusy || waState !== "open") return;
   if (CFG.testAll) {
@@ -813,7 +814,8 @@ async function winbackTick() {
     for (const a of Object.values(docs)) {
       if (!a || a.kind !== "appt" || !a.phone) continue;
       const ph = pLocal(a.phone); if (!phoneOk(ph)) continue;
-      const p = people[ph] || (people[ph] = { phone: ph, name: "", lastVisit: 0, future: false, lastActivity: 0 });
+      const p = people[ph] || (people[ph] = { phone: ph, name: "", lastVisit: 0, future: false, lastActivity: 0, first: Infinity });
+      p.first = Math.min(p.first, a.created || 0);
       if (a.name) p.name = a.name;
       const t = parseYmd(a.date).getTime() + toMin(a.time) * 60e3;
       p.lastActivity = Math.max(p.lastActivity, a.created || 0, a.cancelledAt || 0);
@@ -821,7 +823,10 @@ async function winbackTick() {
     }
     const pick = Object.values(people).filter(p => {
       const meta = docs["c" + p.phone] || {};
-      if (meta.optOut || p.future || !meta.marketingOk) return false; // advertising needs prior consent (Communications Law 30A)
+      if (meta.optOut || p.future) return false;
+      // advertising needs prior consent (Communications Law 30A); clients registered before MK_LEGACY_FROM are the owner's friends: allowed unless unticked in the admin
+      const allowed = meta.mkManual !== undefined ? !!meta.mkManual : (!!meta.marketingOk || p.first < MK_LEGACY_FROM);
+      if (!allowed) return false;
       const ref = p.lastVisit || p.lastActivity;
       if (!ref || nowMs - ref < days || nowMs - p.lastActivity < days) return false; // came or contacted us recently
       if (meta.lastContact && nowMs - meta.lastContact < days) return false;
