@@ -802,10 +802,14 @@ async function winbackTick() {
   }
   const now = new Date(), st = botSet();
   if (!st.winback) return;
-  if (!(st.winbackDaysOfWeek || [3, 4]).includes(now.getDay()) || now.getHours() < 11 || now.getHours() >= 18) return;
-  const today = ymd(now);
+  if (!(st.winbackDaysOfWeek || [3, 4]).includes(now.getDay())) return;
+  /* sending windows, e.g. [[11,14],[19,21]] = a wave late morning and a wave in the evening; each window has its own cap */
+  const wins = Array.isArray(st.winbackWindows) && st.winbackWindows.length ? st.winbackWindows : [[11, 18]];
+  const h = now.getHours(), wi = wins.findIndex(w => h >= +w[0] && h < +w[1]);
+  if (wi < 0) return;
+  const today = ymd(now) + "#" + wi;
   if (wbDay !== today) { wbDay = today; wbCount = 0; }
-  if (wbCount >= (+st.winbackMaxPerDay || 10)) return;
+  if (wbCount >= (+st.winbackMaxPerWindow || +st.winbackMaxPerDay || 10)) return;
   if (Date.now() - wbLast < (3 + Math.random() * 4) * 60e3) return; // space messages out
   wbBusy = true;
   try {
