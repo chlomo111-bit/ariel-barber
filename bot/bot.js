@@ -12,7 +12,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const http = require("node:http");
 const { spawn } = require("node:child_process");
-const { webcrypto: wc, createHash, randomInt, generateKeyPairSync, privateDecrypt, createPrivateKey, createPublicKey, createDecipheriv, constants: CC } = require("node:crypto");
+const { webcrypto: wc, createHash, randomInt, generateKeyPairSync, privateDecrypt, createPrivateKey, createPublicKey, createDecipheriv, createCipheriv, publicEncrypt, randomBytes, constants: CC } = require("node:crypto");
 const zlib = require("node:zlib");
 const baileys = require("baileys");
 const makeWASocket = baileys.default;
@@ -1322,7 +1322,20 @@ async function cmdTick() {
       if (!ok) { res.push({ op: "admin", ok: false, err: "not an admin phone" }); continue; }
       try { await sendWA(to, String(c.text)); res.push({ op: "admin", ok: true }); } catch (e) { res.push({ op: "admin", ok: false, err: e.code || e.message }); }
     }
-    cmds.splice(0, cmds.length, ...cmds.filter(c => c.op !== "admin"));
+    /* "lookup": everything about one client (appointments, card, last WhatsApp messages), encrypted to the caller's one-time public key */
+    for (const c of cmds.filter(c => c.op === "lookup")) {
+      try {
+        const ph = pLocal(String(c.phone || "")), docs = await readStore();
+        const appts = Object.entries(docs).filter(([, a]) => a && a.kind === "appt" && a.phone && pLocal(a.phone) === ph).map(([id, a]) => Object.assign({ id }, a)).sort((x, y) => (x.date + x.time) < (y.date + y.time) ? -1 : 1);
+        const ck = Object.keys(CHATS).find(k => k === ph || (CHATS[k].jid && pLocal("0" + CHATS[k].jid.split("@")[0].replace(/^972/, "")) === ph));
+        const chat = ck ? (CHATS[ck].msgs || []).slice(-(+c.last || 40)) : [];
+        const out = Buffer.from(JSON.stringify({ phone: ph, card: docs["c" + ph] || null, appts, chat }), "utf8");
+        const k = randomBytes(32), iv = randomBytes(12), ci = createCipheriv("aes-256-gcm", k, iv);
+        const ct = Buffer.concat([ci.update(out), ci.final(), ci.getAuthTag()]);
+        res.push({ op: "lookup", ok: true, enc: { k: publicEncrypt({ key: String(c.pub), padding: CC.RSA_PKCS1_OAEP_PADDING, oaepHash: "sha256" }, k).toString("base64"), iv: iv.toString("base64"), d: ct.toString("base64") } });
+      } catch (e) { res.push({ op: "lookup", ok: false, err: e.message }); }
+    }
+    cmds.splice(0, cmds.length, ...cmds.filter(c => c.op !== "admin" && c.op !== "lookup"));
     if (cmds.length) await changeStore(d => {
       let ch = false;
       cmds.forEach((c, i) => {
