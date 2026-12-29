@@ -757,6 +757,55 @@ async function winbackTest() {
   }
   log("winback", "נשלחו הודעות בדיקה למנהלים");
 }
+/* ---------- people from the store + one-off campaign ("we miss you") ---------- */
+function buildPeople(docs) {
+  const nowMs = Date.now(), people = {};
+  for (const a of Object.values(docs)) {
+    if (!a || a.kind !== "appt" || !a.phone) continue;
+    const ph = pLocal(a.phone); if (!phoneOk(ph)) continue;
+    const p = people[ph] || (people[ph] = { phone: ph, name: "", lastVisit: 0, future: false, lastActivity: 0, first: Infinity });
+    p.first = Math.min(p.first, a.created || 0);
+    if (a.name) p.name = a.name;
+    const t = parseYmd(a.date).getTime() + toMin(a.time) * 60e3;
+    p.lastActivity = Math.max(p.lastActivity, a.created || 0, a.cancelledAt || 0);
+    if (live(a)) { if (t > nowMs) p.future = true; else p.lastVisit = Math.max(p.lastVisit, t); }
+  }
+  return people;
+}
+function mkAllowed(p, meta) {
+  if (meta.optOut) return false;
+  return meta.mkManual !== undefined ? !!meta.mkManual : (!!meta.marketingOk || p.first < MK_LEGACY_FROM);
+}
+/* campaign: last visit before c.before, no future appointment, ticked, no come-back message in the last c.recentDays days, not already sent for this campaign */
+function campaignPick(docs, c) {
+  const before = parseYmd(c.before).getTime(), recent = (+c.recentDays || 14) * 864e5, nowMs = Date.now();
+  return Object.values(buildPeople(docs)).filter(p => {
+    const meta = docs["c" + p.phone] || {};
+    if (p.future || !p.lastVisit || p.lastVisit >= before || !mkAllowed(p, meta)) return false;
+    if (meta.winbackAt && nowMs - meta.winbackAt < recent) return false;
+    if (meta.campaignId === c.id) return false;
+    return true;
+  }).sort((x, y) => x.lastVisit - y.lastVisit);
+}
+let cpLast = 0, cpDay = "", cpCount = 0;
+async function campaignTick(st) {
+  const c = st.campaign; if (!c || !c.active || !c.id || !c.before || !Array.isArray(c.texts) || !c.texts.length) return false;
+  const now = new Date(), wins = Array.isArray(st.winbackWindows) && st.winbackWindows.length ? st.winbackWindows : [[11, 18]];
+  const h = now.getHours(), wi = wins.findIndex(w => h >= +w[0] && h < +w[1]);
+  if (wi < 0) return true;
+  const key = ymd(now) + "#" + wi; if (cpDay !== key) { cpDay = key; cpCount = 0; }
+  if (cpCount >= (+st.winbackMaxPerWindow || 10)) return true;
+  if (Date.now() - cpLast < (3 + Math.random() * 4) * 60e3) return true;
+  const docs = await readStore(), list = campaignPick(docs, c);
+  if (!list.length) { log("winback", "קמפיין " + c.id + " הסתיים"); return true; }
+  const pick = list[0], name = ((docs["c" + pick.phone] || {}).name || pick.name || "").trim();
+  const msg = "פרסומת\n" + fill(c.texts[randomInt(0, c.texts.length)] + (st.winbackFooter || ""), vars({ name }, { first: name.split(" ")[0] || "" })).replace(/^\s*,\s*/, "").replace(/ {2,}/g, " ").replace(/ +(?=[,!])/g, "");
+  try { await sendWA(pick.phone, msg); } catch (e) { if (e.code !== "nowa") throw e; }
+  cpCount++; cpLast = Date.now();
+  await changeStore(d => { d["c" + pick.phone] = Object.assign({ kind: "client", phone: pick.phone, name }, d["c" + pick.phone] || {}, { winbackAt: Date.now(), campaignId: c.id }); return d; }, "campaign message");
+  log("winback", "קמפיין: נשלח ל-" + (name || pick.phone) + " (נשארו " + (list.length - 1) + ")");
+  return true;
+}
 const MK_LEGACY_FROM = Date.parse("2026-12-06T20:00:00Z");
 async function winbackTick() {
   if (wbBusy || waState !== "open") return;
@@ -801,6 +850,10 @@ async function winbackTick() {
     return;
   }
   const now = new Date(), st = botSet();
+  if (st.campaign && st.campaign.active) {
+    wbBusy = true;
+    try { CFG = await readConfig(); if (await campaignTick(botSet())) return; } catch (e) { log("error", "קמפיין: " + e.message); return; } finally { wbBusy = false; }
+  }
   if (!st.winback) return;
   if (!(st.winbackDaysOfWeek || [3, 4]).includes(now.getDay())) return;
   /* sending windows, e.g. [[11,14],[19,21]] = a wave late morning and a wave in the evening; each window has its own cap */
@@ -1359,6 +1412,8 @@ async function cmdTick() {
             ch = true; res.push({ op: "del", id: k, ok: true });
           });
           if (!ids.length) res.push({ op: "del", ok: false, err: "not found" });
+        } else if (c.op === "campaignCount") {
+          res.push({ op: "campaignCount", ok: true, before: c.before, count: campaignPick(d, { id: "_dry", before: c.before, recentDays: c.recentDays || 14 }).length });
         } else if (c.op === "stats") {
           const ph = new Set(); let ok = 0, okSite = 0, okWa = 0, out = 0, wb = 0, asked = 0;
           Object.values(d).forEach(a => { if (a && a.kind === "appt" && a.phone && phoneOk(pLocal(a.phone))) ph.add(pLocal(a.phone)); });
