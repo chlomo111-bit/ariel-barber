@@ -733,11 +733,12 @@ body.adm .wa-fab{display:none}
     <div class="admhead"><h2>כניסת מנהל</h2><button class="btn" id="loginClose" type="button">ביטול</button></div>
     <form class="card" id="loginForm" novalidate>
       <div id="tokWrap">
-        <div class="field"><label for="lgTok">מפתח GitHub (פעם אחת בכל מכשיר)</label><input id="lgTok" type="password" dir="ltr" autocomplete="off" placeholder="github_pat_…"></div>
+        <div class="field"><label for="lgTok">מפתח GitHub (גיבוי, רק אם השרת לא זמין)</label><input id="lgTok" type="password" dir="ltr" autocomplete="off" placeholder="github_pat_…"></div>
         <p class="who" style="margin-top:-6px">המפתח נשמר במכשיר הזה בלבד, מוצפן בסיסמה שלך.</p>
       </div>
       <div class="field"><label for="lgUser">שם משתמש</label><input id="lgUser" dir="ltr" autocomplete="username" autocapitalize="off" spellcheck="false" placeholder="ariel"></div>
       <div class="field"><label for="lgPass">סיסמה</label><input id="lgPass" type="password" autocomplete="current-password"></div>
+      <button type="button" class="linkbtn" id="lgTokShow" style="background:none;border:0;color:var(--muted,#999);text-decoration:underline;font-size:13px;padding:2px 0;cursor:pointer">השרת לא זמין? כניסה עם מפתח GitHub</button>
       <div class="field" id="pass2Wrap"><label for="lgPass2">סיסמה שוב (בפעם הראשונה)</label><input id="lgPass2" type="password" autocomplete="new-password"></div>
       <label class="remember"><input type="checkbox" id="lgRemember" checked> להישאר מחובר במכשיר הזה</label>
       <button class="btn primary" style="width:100%" id="lgBtn" type="submit">כניסה</button>
@@ -1387,7 +1388,16 @@ async function decryptStr(pass,o){
   var pt=await crypto.subtle.decrypt({name:"AES-GCM",iv:b64d(o.iv)},k,b64d(o.ct));
   return new TextDecoder().decode(pt);
 }
+/* ghToken "__bot__" = no GitHub key on this device: read public files directly until logged in, then go through the bot on the server */
 async function ghReq(method,path,body){
+  if(ghToken==="__bot__"){
+    if(method==="GET"&&!dekRaw){
+      var r0=await fetch("https://api.github.com/repos/"+GH.owner+"/"+GH.repo+"/contents/"+path+"?ref="+GH.branch+"&t="+Date.now(),{cache:"no-store",headers:{"Accept":"application/vnd.github+json"}});
+      if(r0.status===404)return null;if(!r0.ok){var e0=new Error("gh "+r0.status);e0.status=r0.status;throw e0}return r0.json();
+    }
+    if(method==="GET"){var g=await botAdmin("/admin/gh",{op:"get",path:path});return g.none?null:g}
+    var w=await botAdmin("/admin/gh",{op:"put",path:path,content:body.content,sha:body.sha,message:body.message});return {content:{sha:w.sha}};
+  }
   var r=await fetch("https://api.github.com/repos/"+GH.owner+"/"+GH.repo+"/contents/"+path+(method==="GET"?"?ref="+GH.branch+"&t="+Date.now():""),{
     method:method,cache:"no-store",headers:{"Authorization":"Bearer "+ghToken,"Accept":"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28"},
     body:body?JSON.stringify(body):undefined});
@@ -1488,7 +1498,7 @@ function remClear(){try{localStorage.removeItem(REM_KEY)}catch(_){}}
 async function remLoad(){var o=JSON.parse(localStorage.getItem(REM_KEY)||"null");if(!o)return null;if(Date.now()-o.t>REM_DAYS*864e5){remClear();return null}
   var k=await devKey(),p=await crypto.subtle.decrypt({name:"AES-GCM",iv:b64d(o.iv)},k,b64d(o.c));return{u:o.u,p:new TextDecoder().decode(p)}}
 var remTried=false;
-async function remAuto(){if(remTried)return;remTried=true;try{var r=await remLoad();if(!r||!storedTok(r.u))return;$("lgUser").value=r.u;$("lgPass").value=r.p;$("tokWrap").hidden=true;$("pass2Wrap").hidden=true;$("lgRemember").checked=true;$("lgMsg").textContent="מתחבר אוטומטית…";$("loginForm").requestSubmit()}catch(_){remClear()}}
+async function remAuto(){if(remTried)return;remTried=true;try{var r=await remLoad();if(!r)return;$("lgUser").value=r.u;$("lgPass").value=r.p;$("tokWrap").hidden=true;$("pass2Wrap").hidden=true;$("lgRemember").checked=true;$("lgMsg").textContent="מתחבר אוטומטית…";$("loginForm").requestSubmit()}catch(_){remClear()}}
 
 /* ---- login ---- */
 function tokKey(u){return TOK_KEY+":"+String(u||"").trim().toLowerCase()}
@@ -1497,12 +1507,13 @@ function storedTok(u){try{return JSON.parse(localStorage.getItem(tokKey(u))||loc
 function showLogin(){
   if(!$("lgUser").value)$("lgUser").value=lastUser();
   var has=!!storedTok($("lgUser").value);
-  $("tokWrap").hidden=has;$("pass2Wrap").hidden=has;$("lgReset").hidden=!has;$("lgMsg").textContent="";$("lgPass").value="";$("lgPass2").value="";
+  $("tokWrap").hidden=true;$("pass2Wrap").hidden=true;$("lgTokShow").hidden=false;$("lgReset").hidden=!has;$("lgMsg").textContent="";$("lgPass").value="";$("lgPass2").value="";
   $("login").hidden=false;document.body.style.overflow="hidden";document.body.classList.add("adm");
   setTimeout(function(){try{(!$("lgUser").value?$("lgUser"):has?$("lgPass"):$("lgTok")).focus()}catch(_){}},50);
   remAuto();
 }
-$("lgUser").addEventListener("change",function(){var has=!!storedTok(this.value);$("tokWrap").hidden=has;$("pass2Wrap").hidden=has;$("lgReset").hidden=!has});
+$("lgUser").addEventListener("change",function(){var has=!!storedTok(this.value);$("lgReset").hidden=!has});
+$("lgTokShow").addEventListener("click",function(){$("tokWrap").hidden=false;$("pass2Wrap").hidden=false;this.hidden=true;try{$("lgTok").focus()}catch(_){}});
 function hideLogin(){$("login").hidden=true;document.body.style.overflow="";document.body.classList.remove("adm")}
 $("loginClose").addEventListener("click",hideLogin);
 $("lgReset").addEventListener("click",function(){try{localStorage.removeItem(TOK_KEY);localStorage.removeItem(tokKey($("lgUser").value))}catch(_){};showLogin()});
@@ -1516,17 +1527,18 @@ $("loginForm").addEventListener("submit",async function(e){
   try{
     if(st){try{ghToken=await decryptStr(pass,st)}catch(_){
       var own=null;try{own=localStorage.getItem(tokKey(user))}catch(_){}
-      if(!own){try{localStorage.removeItem(TOK_KEY)}catch(_){};$("tokWrap").hidden=false;$("pass2Wrap").hidden=false;$("lgReset").hidden=true;return fail("משתמש חדש במכשיר הזה: הדבק את מפתח GitHub והקלד את הסיסמה פעמיים.")}
-      remClear();return fail("סיסמה שגויה.")}}
+      if(!own){try{localStorage.removeItem(TOK_KEY)}catch(_){};st=null;ghToken="__bot__"}
+      else{remClear();return fail("סיסמה שגויה.")}}}
     else{
-      var tk=$("lgTok").value.trim();if(!tk)return fail("צריך להדביק מפתח GitHub.");
-      if(pass!==$("lgPass2").value)return fail("שתי הסיסמאות לא זהות.");
-      ghToken=tk;
+      var tk=$("lgTok").value.trim();
+      if(!tk)ghToken="__bot__";
+      else{if(pass!==$("lgPass2").value)return fail("שתי הסיסמאות לא זהות.");ghToken=tk}
     }
     ghPass=pass;ghUser=user;dek=null;dekRaw=null;keysMap={};
     try{await loadPubCfg()}catch(err){ghToken=null;return fail(err.status===401||err.status===403?"מפתח GitHub לא תקין או בלי הרשאה למאגר.":"אין חיבור ל-GitHub. נסה שוב.")}
     try{await loadStore()}catch(err){ghToken=null;return fail(err.code==="nouser"?"שם המשתמש לא קיים. משתמש מנהל יכול להוסיף אותו בלשונית כללי.":"שם משתמש או סיסמה שגויים.")}
-    try{localStorage.setItem(tokKey(user),JSON.stringify(await encryptStr(pass,ghToken)));localStorage.setItem(TOK_KEY+":last",user)}catch(_){}
+    try{if(ghToken!=="__bot__")localStorage.setItem(tokKey(user),JSON.stringify(await encryptStr(pass,ghToken)));localStorage.setItem(TOK_KEY+":last",user)}catch(_){}
+    if(ghToken==="__bot__"){try{await botAdmin("/admin/gh",{op:"get",path:"config.json"})}catch(err){ghToken=null;dek=null;dekRaw=null;botKey=null;$("lgTokShow").hidden=true;$("tokWrap").hidden=false;$("pass2Wrap").hidden=false;return fail("השרת לא זמין כרגע. נסה שוב בעוד דקה, או היכנס עם מפתח GitHub.")}}
     try{if($("lgRemember").checked)await remSave(user,pass);else remClear()}catch(_){}
     if(needsSave)mutate(function(){},"secure data for users").catch(function(){});
     btn.disabled=false;hideLogin();db=ghDb;uid="admin";openAdmin("cal");setTimeout(importInbox,500);
@@ -2128,7 +2140,7 @@ $("tabBody").addEventListener("click",async function(e){
     var np=$("myPass").value,um2=$("uMsg");if(np.length<6){um2.textContent="סיסמה של 6 תווים לפחות.";um2.className="msg bad";return}
     t.disabled=true;var w2=await encryptBytes(np,dekRaw);
     try{await mutate(function(){keysMap[ghUser]=w2},"change password");ghPass=np;
-      try{localStorage.setItem(tokKey(ghUser),JSON.stringify(await encryptStr(np,ghToken)))}catch(_){}
+      try{if(ghToken!=="__bot__")localStorage.setItem(tokKey(ghUser),JSON.stringify(await encryptStr(np,ghToken)))}catch(_){}
       um2.textContent="✓ הסיסמה שונתה";um2.className="msg ok";$("pwWrap").hidden=true}
     catch(_){um2.textContent="השמירה נכשלה.";um2.className="msg bad"}
     t.disabled=false;
