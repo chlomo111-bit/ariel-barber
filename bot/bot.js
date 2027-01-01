@@ -791,18 +791,21 @@ let cpLast = 0, cpDay = "", cpCount = 0;
 async function campaignTick(st) {
   const c = st.campaign; if (!c || !c.active || !c.id || !c.before || !Array.isArray(c.texts) || !c.texts.length) return false;
   const now = new Date(), wins = Array.isArray(st.winbackWindows) && st.winbackWindows.length ? st.winbackWindows : [[11, 18]];
+  if (Array.isArray(c.days) && !c.days.includes(now.getDay())) return true;
   const h = now.getHours(), wi = wins.findIndex(w => h >= +w[0] && h < +w[1]);
   if (wi < 0) return true;
   const key = ymd(now) + "#" + wi; if (cpDay !== key) { cpDay = key; cpCount = 0; }
-  if (cpCount >= (+st.winbackMaxPerWindow || 10)) return true;
+  if (cpCount >= (+c.maxPerDay || +st.winbackMaxPerWindow || 10)) return true;
   if (Date.now() - cpLast < (3 + Math.random() * 4) * 60e3) return true;
   const docs = await readStore(), list = campaignPick(docs, c);
   if (!list.length) { log("winback", "קמפיין " + c.id + " הסתיים"); return true; }
   const pick = list[0], name = ((docs["c" + pick.phone] || {}).name || pick.name || "").trim();
   const msg = "פרסומת\n" + fill(c.texts[randomInt(0, c.texts.length)] + (st.winbackFooter || ""), vars({ name }, { first: name.split(" ")[0] || "" })).replace(/^\s*,\s*/, "").replace(/ {2,}/g, " ").replace(/ +(?=[,!])/g, "");
-  try { await sendWA(pick.phone, msg); } catch (e) { if (e.code !== "nowa") throw e; }
-  cpCount++; cpLast = Date.now();
-  await changeStore(d => { d["c" + pick.phone] = Object.assign({ kind: "client", phone: pick.phone, name }, d["c" + pick.phone] || {}, { winbackAt: Date.now(), campaignId: c.id }); return d; }, "campaign message");
+  let err = "";
+  try { await sendWA(pick.phone, msg); } catch (e) { if (e.code === "offline") throw e; err = e.code || e.message || "error"; } // a bad number must not block the whole campaign
+  cpLast = Date.now(); if (!err) cpCount++;
+  await changeStore(d => { d["c" + pick.phone] = Object.assign({ kind: "client", phone: pick.phone, name }, d["c" + pick.phone] || {}, err ? { campaignId: c.id, campaignErr: String(err).slice(0, 60) } : { winbackAt: Date.now(), campaignId: c.id }); return d; }, err ? "campaign skip" : "campaign message");
+  if (err) { log("error", "קמפיין: לא נשלח ל-" + (name || pick.phone) + " (" + err + ") – עוברים לבא"); return true; }
   log("winback", "קמפיין: נשלח ל-" + (name || pick.phone) + " (נשארו " + (list.length - 1) + ")");
   return true;
 }
