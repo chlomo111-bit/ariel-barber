@@ -1408,6 +1408,23 @@ async function cmdTick() {
       } catch (e) { res.push({ op: "lookup", ok: false, err: e.message }); }
     }
     cmds.splice(0, cmds.length, ...cmds.filter(c => c.op !== "admin" && c.op !== "lookup"));
+    /* "resetUser": new random password for one admin-panel user, sent only to the admin phone given in "to" */
+    for (const c of cmds.filter(c => c.op === "resetUser")) {
+      const user = String(c.user || "").trim().toLowerCase(), to = pLocal(String(c.to || ""));
+      if (!/^[a-z0-9._-]{2,40}$/.test(user) || user === ADMIN_USER || user === "bot") { res.push({ op: "resetUser", ok: false, err: "user" }); continue; }
+      if (!adminPhones().map(pLocal).includes(to)) { res.push({ op: "resetUser", ok: false, err: "not an admin phone" }); continue; }
+      try {
+        await readStore(); if (!dataKeyRaw) throw new Error("no data key");
+        const abc = "abcdefghjkmnpqrstuvwxyz23456789", pass = Array.from({ length: 10 }, () => abc[randomInt(0, abc.length)]).join("");
+        const salt = wc.getRandomValues(new Uint8Array(16)), iv = wc.getRandomValues(new Uint8Array(12));
+        const ct = await wc.subtle.encrypt({ name: "AES-GCM", iv }, await deriveKey(pass, salt), dataKeyRaw);
+        const wrapped = { salt: b64e(salt), iv: b64e(iv), ct: b64e(new Uint8Array(ct)) };
+        await changeStore(d => { keysMap[user] = wrapped; return d; }, "admin user password reset");
+        await sendWA(to, "🔑 סיסמה חדשה לניהול האתר\nמשתמש: " + user + "\nסיסמה: " + pass + "\n\nאחרי הכניסה אפשר להחליף אותה בלשונית כללי ← משתמשי ניהול.\nמומלץ למחוק את ההודעה הזו.");
+        res.push({ op: "resetUser", ok: true, user });
+      } catch (e) { res.push({ op: "resetUser", ok: false, err: e.code || e.message }); }
+    }
+    cmds.splice(0, cmds.length, ...cmds.filter(c => c.op !== "resetUser"));
     if (cmds.length) await changeStore(d => {
       let ch = false;
       cmds.forEach((c, i) => {
