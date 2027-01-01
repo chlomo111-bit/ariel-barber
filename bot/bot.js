@@ -965,8 +965,8 @@ function send(res, code, obj) {
   res.writeHead(code, { "Content-Type": "application/json; charset=utf-8", "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "Content-Type, X-Admin", "Access-Control-Allow-Methods": "GET, POST, OPTIONS" });
   res.end(JSON.stringify(obj));
 }
-function body(req) {
-  return new Promise((ok, no) => { let d = ""; req.on("data", c => { d += c; if (d.length > 1e5) req.destroy(); }); req.on("end", () => { try { ok(d ? JSON.parse(d) : {}); } catch (e) { no(e); } }); });
+function body(req, max = 1e5) {
+  return new Promise((ok, no) => { let d = ""; req.on("data", c => { d += c; if (d.length > max) req.destroy(); }); req.on("end", () => { try { ok(d ? JSON.parse(d) : {}); } catch (e) { no(e); } }); });
 }
 const ipOf = req => String(req.headers["cf-connecting-ip"] || req.headers["x-forwarded-for"] || req.socket.remoteAddress || "").split(",")[0].trim();
 
@@ -1144,6 +1144,21 @@ const server = http.createServer(async (req, res) => {
     if (p.startsWith("/admin/")) {
       if (req.headers["x-admin"] !== adminKey()) return send(res, 401, { error: "auth" });
       if (p === "/admin/status") return send(res, 200, { wa: waState, qr: pairCode ? null : lastQr, pair: pairCode, me, gcal: gcalState, url: tunnelUrl, log: LOG.slice(0, 60) });
+      /* the admin panel reads/writes its two files through the bot, so a new device needs only user + password (no GitHub key) */
+      if (p === "/admin/gh" && req.method === "POST") {
+        const b = await body(req, 8e6), file = String(b.path || "");
+        if (!["data.enc.json", "config.json"].includes(file)) return send(res, 400, { error: "path" });
+        try {
+          if (b.op === "get") { const j = await ghReq("GET", file); return send(res, 200, j ? { sha: j.sha, content: j.content } : { none: true }); }
+          if (b.op === "put" && typeof b.content === "string") {
+            const gb = { message: String(b.message || "admin").slice(0, 200), content: b.content, branch: GH.branch };
+            if (b.sha) gb.sha = b.sha;
+            const j = await ghReq("PUT", file, gb); shas[file] = j.content.sha;
+            return send(res, 200, { sha: j.content.sha });
+          }
+          return send(res, 400, { error: "op" });
+        } catch (e) { return send(res, e.status === 409 || e.status === 422 ? 409 : 502, { error: "github", status: e.status || 0 }); }
+      }
       if (p === "/admin/test" && req.method === "POST") {
         const b = await body(req);
         try { CFG = await readConfig(); const list = b.phone ? [b.phone] : devPhones(); for (const ph of list) await sendWA(ph, "בדיקה ✅ הבוט של " + vars({}).biz + " עובד."); log("test", "הודעת בדיקה נשלחה ל-" + list.join(", ")); return send(res, 200, { ok: true, sent: list }); }
